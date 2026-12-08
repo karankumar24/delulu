@@ -16,7 +16,7 @@ Claude Code plugin: `/delulu:handoff` saves one session, `/delulu:resume` loads 
 - `npm run dev` builds, then copies `plugin/` into every folder under `~/.claude/plugins/cache/delulu/delulu/` and deletes files the repo no longer has.
 
 ## Refreshing the local install
-The `delulu` marketplace is the directory `~/Downloads/delulu`. After committing: `claude plugin marketplace update delulu`, then `claude plugin update delulu@delulu`, then restart. `npm run dev` only copies files; it does not record a new version.
+The `delulu` marketplace is the directory of your local clone of this repo. After committing: `claude plugin marketplace update delulu`, then `claude plugin update delulu@delulu`, then restart. `npm run dev` only copies files; it does not record a new version.
 
 ## Constraints
 - A handoff covers only the session it saves; nothing is copied from older handoffs. The newest 15 are kept.
