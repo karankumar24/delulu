@@ -133,12 +133,13 @@ export const APP_NOTICES = new Set([
   'I hit my usage limit while you were working, but it has reset now. Please continue from where you left off.',
   'My computer went to sleep while you were working. Please continue from where you left off.',
   'The app was quit while you were working. Please continue from where you left off.',
+  'Something went wrong while you were working. Please continue from where you left off.',
 ]);
 
 const INTERRUPT = /^\[Request interrupted by user/;
 const COMPACT_SUMMARY = /^\s*This session is being continued from a previous conversation/i;
 
-interface Line { type?: string; uuid?: string; at?: string; shutdown: boolean }
+interface Line { session?: string; type?: string; uuid?: string; at?: string; shutdown: boolean }
 interface Result { isError: boolean; shutdown: boolean; text: string; record: Rec }
 
 export function extractSession(log: string, opts: { siblings?: string[] } = {}): Extraction {
@@ -150,6 +151,7 @@ export function extractSession(log: string, opts: { siblings?: string[] } = {}):
   const prs = new Map<number, Extraction['prs'][number]>();
   const prLines = new Map<number, number>();
   const relayed: Relayed[] = [];
+  const appTurns = new Set<number>();
 
   readFileSync(log, 'utf8').split('\n').forEach((raw, i) => {
     if (!raw.trim()) return;
@@ -158,14 +160,18 @@ export function extractSession(log: string, opts: { siblings?: string[] } = {}):
     if (!r) return;
     const line = i + 1;
     const shutdown = r.interruptedByShutdown === true;
-    lines[i] = { type: str(r.type) || undefined, uuid: str(r.uuid) || undefined, at: str(r.timestamp) || undefined, shutdown };
+    lines[i] = { session: str(r.sessionId) || undefined, type: str(r.type) || undefined, uuid: str(r.uuid) || undefined, at: str(r.timestamp) || undefined, shutdown };
     if (r.isSidechain === true) return;
     if (r.type === 'assistant' || r.type === 'user' || (r.type === 'system' && /^model_refusal/.test(str(r.subtype)))) flow.push({ line, rec: r });
     if (r.type === 'pr-link' && typeof r.prNumber === 'number') { prs.set(r.prNumber, { number: r.prNumber, repo: str(r.prRepository), url: str(r.prUrl) }); prLines.set(r.prNumber, line); }
     const peer = r.type === 'user' && obj(r.origin)?.kind === 'peer' ? obj(r.origin) : undefined;
-    if (peer) relayed.push({ kind: 'relayed', line, ...(str(r.timestamp) ? { at: str(r.timestamp) } : {}), from: str(peer.name) || str(peer.from), text: str(peer.body) });
+    // A subagent handing its report back arrives the same way. It is in the helpers already.
+    if (peer && !peer.handback && !peer.senderTaskId) relayed.push({ kind: 'relayed', line, ...(str(r.timestamp) ? { at: str(r.timestamp) } : {}), from: str(peer.name) || str(peer.from), text: str(peer.body) });
     const originKind = obj(r.origin)?.kind;
-    const fromHuman = originKind === undefined || originKind === 'human';
+    // The app's own field says when a turn was a wake-up or a notice it wrote, whatever its wording.
+    const byApp = r.type === 'user' && (r.turnOrigin === 'host_synthetic' || r.turnOrigin === 'scheduled');
+    if (byApp) appTurns.add(line);
+    const fromHuman = !byApp && (originKind === undefined || originKind === 'human');
     if (r.type === 'user') {
       const content = obj(r.message)?.content;
       const blocks = Array.isArray(content) ? content.map(obj) : [];
@@ -226,6 +232,7 @@ export function extractSession(log: string, opts: { siblings?: string[] } = {}):
     }
     if (ev.kind !== 'user') continue;
     before = '';
+    if (appTurns.has(ev.line)) { notices.push({ line: ev.line, text: (ev.text ?? '').trim() }); continue; }
     placed.add(ev.line);
     const text = (ev.text ?? '').trim();
     placedText.add(text.replace(/\s+/g, ' '));
@@ -257,7 +264,10 @@ export function extractSession(log: string, opts: { siblings?: string[] } = {}):
     .filter((c) => !inCopy(c.line) && !placed.has(c.line) && !(c.queued && placedText.has(c.queued.replace(/\s+/g, ' '))))
     .map((c) => c.line);
 
-  const helpers = helpersOf(log, calls, results, notifications.filter((n) => !inCopy(n.line)));
+  // A fork that keeps its parent's records keeps their session id too; those helpers report to the parent.
+  const own = [...lines].reverse().find((l) => l?.session)?.session;
+  const helpers = helpersOf(log, calls, results, notifications.filter((n) => !inCopy(n.line)), (line) => { const s = lines[line - 1]?.session; return !!own && !!s && s !== own; },
+    (line) => (line === Infinity ? [...lines].reverse().find((l) => l?.at)?.at : lines[line - 1]?.at) ?? '');
   const startedAt = lines.find((l, i) => l?.at && !inCopy(i + 1))?.at;
   const appLines = new Set(flow.filter((f) => obj(f.rec.message)?.model === '<synthetic>').map((f) => f.line));
   let ended = endingOf(flow, inCopy);
@@ -266,9 +276,9 @@ export function extractSession(log: string, opts: { siblings?: string[] } = {}):
   // It counts only when no save came after the user's last message before it.
   if (ended?.kind === 'mid-action') {
     const at = ended.line;
-    const spoke = Math.max(0, ...flow.filter((f) => f.line < at && f.rec.type === 'user' && f.rec.isMeta !== true
+    const spoke = flow.filter((f) => f.line < at && f.rec.type === 'user' && f.rec.isMeta !== true
       && !(obj(f.rec.message)?.content as unknown[] | undefined)?.some?.((b) => obj(b)?.type === 'tool_result')
-      && textOf(obj(f.rec.message)?.content).trim()).map((f) => f.line));
+      && textOf(obj(f.rec.message)?.content).trim()).reduce((m, f) => Math.max(m, f.line), 0);
     if (saves.some((l) => l > spoke)) ended = undefined;
   }
   const all = [...turns, ...relayed.filter((t) => !inCopy(t.line))].sort((a, b) => a.line - b.line);
@@ -327,13 +337,13 @@ function endingOf(flow: { line: number; rec: Rec }[], inCopy: (line: number) => 
 }
 
 /**
- * What the user sent, as the app shows it: a paste as its text, and a `!` shell command as `! command`
+ * What the user sent, as the app shows it: a paste quoted and marked, since its words may not be theirs, and a `!` shell command as `! command`
  * without its output, which is the shell's, not the user's.
  */
 function appMarkupOff(t: string): string {
   return t
-    .replace(/<bash-input>([\s\S]*?)<\/bash-input>(?:<bash-stdout>[\s\S]*?<\/bash-stdout>)?(?:<bash-stderr>[\s\S]*?<\/bash-stderr>)?/g, (_, cmd: string) => `! ${cmd.trim()}`)
-    .replace(/<pasted_content id="([^"]*)">\n?([\s\S]*?)\n?<\/pasted_content id="\1">/g, '$2')
+    .replace(/<bash-input>([\s\S]*?)<\/bash-input>(?:\s*<bash-stdout>[\s\S]*?<\/bash-stdout>)?(?:\s*<bash-stderr>[\s\S]*?<\/bash-stderr>)?/g, (_, cmd: string) => `! ${cmd.trim()}`)
+    .replace(/<pasted_content id="([^"]*)">\n?([\s\S]*?)\n?<\/pasted_content id="\1">/g, (_, _id: string, body: string) => `Pasted, not typed:\n${body.replace(/^/gm, '> ')}`)
     .trim();
 }
 
@@ -350,6 +360,20 @@ function pasteOf(words: string): Pick<Said, 'pasted' | 'typed'> {
 
 const ENDED: Record<string, Helper['ended']> = { completed: 'finished', failed: 'failed', killed: 'stopped', stopped: 'stopped' };
 
+/** A command the app put in the background, by its result's own words. Only the start counts: a command
+ * can print these words itself. */
+const MOVED = /^Command (?:running in background with ID|was moved to the background \(ID|was manually backgrounded by)/;
+
+/** A call that sets an agent going again: a message to it, or a launch that resumes it. Its report coming
+ * back with the call means it has already ended. */
+function wakes(call: { name: string; input: Rec }, res: Result | undefined, id: string): boolean {
+  if (!res || res.isError) return false;
+  const result = obj(res.record.toolUseResult);
+  if (call.name === 'Agent' || call.name === 'Task') return str(result?.agentId) === id;
+  if (call.name !== 'SendMessage' || result?.success === false || /final report follows/.test(res.text)) return false;
+  return str(call.input.to) === id || str(obj(result?.pin)?.id) === id || str(result?.resumedAgentId) === id;
+}
+
 /**
  * Every agent and background command, and how it ended.
  *
@@ -358,19 +382,21 @@ const ENDED: Record<string, Helper['ended']> = { completed: 'finished', failed: 
  * the task id first. The last ending wins. A restart notice names agents the app lost track of, but
  * some of those had already finished, so it only marks the ones that never reported.
  */
-function helpersOf(log: string, calls: Map<string, { name: string; input: Rec; line: number; background: boolean }>, results: Map<string, Result>, told: Notification[]): Helper[] {
+function helpersOf(log: string, calls: Map<string, { name: string; input: Rec; line: number; background: boolean }>, results: Map<string, Result>, told: Notification[], inherited: (line: number) => boolean, at: (line: number) => string): Helper[] {
   const out: Helper[] = [];
   const metas = metasOf(log);
   for (const [toolId, call] of calls) {
     const agent = call.name === 'Agent' || call.name === 'Task';
     const workflow = call.name === 'Workflow';
-    if (!agent && !workflow && !(call.name === 'Bash' && call.background)) continue;
+    const monitor = call.name === 'Monitor';
     const res = results.get(toolId);
+    // The app can move a slow command to the background itself, which only its result says.
+    if (!agent && !workflow && !monitor && !(call.name === 'Bash' && (call.background || !!obj(res?.record.toolUseResult)?.backgroundTaskId || MOVED.test(res?.text ?? '')))) continue;
     if (res && REFUSAL.test(res.text)) continue;
     const result = obj(res?.record.toolUseResult);
-    const id = str(result?.agentId) || str(result?.backgroundTaskId)
-      || res?.text.match(/agentId: (\w+)/)?.[1] || res?.text.match(/background with ID: (\w+)/)?.[1] || undefined;
-    const what = str(call.input.description) || str(call.input.command) || str(call.input.name);
+    const id = str(result?.agentId) || str(result?.backgroundTaskId) || str(result?.taskId)
+      || res?.text.match(/agentId: (\w+)/)?.[1] || res?.text.match(/background with ID: (\w+)/)?.[1] || res?.text.match(/^Workflow launched[^\n]*Task ID: (\w+)/)?.[1] || undefined;
+    const what = str(call.input.description) || str(call.input.command) || str(call.input.name) || str(result?.workflowName) || 'unnamed';
     const helper: Helper = { kind: agent ? 'agent' : workflow ? 'workflow' : 'command', line: call.line, what, ...(id ? { id } : {}), ended: 'running' };
     // A permission prompt that closed, or auto mode unable to judge it: the helper never ran at all.
     if (res?.isError && /^Tool permission request failed|auto mode cannot determine/.test(res.text.trim())) {
@@ -378,7 +404,13 @@ function helpersOf(log: string, calls: Map<string, { name: string; input: Rec; l
       continue;
     }
     if (res?.isError && /^\[Request interrupted/.test(res.text.trim())) { out.push({ ...helper, ended: 'stopped', how: 'Stopped by the user' }); continue; }
-    const async = call.background || result?.isAsync === true || !!result?.backgroundTaskId;
+    // An error at launch means it never ran, background or not.
+    if (res?.isError && (call.background || monitor)) { out.push({ ...helper, ended: 'failed', how: res.text.trim().split('\n')[0] }); continue; }
+    // A monitor that has run out of time ends without a word.
+    const until = monitor && typeof result?.timeoutMs === 'number' ? Date.parse(at(call.line)) + result.timeoutMs : NaN;
+    if (until < Date.parse(at(Infinity))) helper.ended = 'finished';
+    const async = call.background || monitor || result?.isAsync === true || !!result?.backgroundTaskId || MOVED.test(res?.text ?? '')
+      || (workflow && (/launched|running/.test(str(result?.status)) || /^Workflow (?:launched|running)/.test(res?.text ?? '')));
     if (!async && res) {
       // A foreground agent killed by an API error is not an error result; its text says so.
       const died = /^Agent terminated early/.test(res.text.trim());
@@ -386,13 +418,19 @@ function helpersOf(log: string, calls: Map<string, { name: string; input: Rec; l
       if (died) helper.how = res.text.trim().split('\n')[0];
       else if (!res.isError && res.text.trim()) helper.report = res.text.trim();
     }
+    // Every time it was set going: its launch, and each message that wakes it once it has ended.
+    let started = call.line;
+    let over = 0;
+    for (const [otherId, other] of calls) if (id && other.line > call.line && wakes(other, results.get(otherId), id)) started = other.line;
     for (const n of told) {
+      if (n.line < call.line) continue;
       const mine = (id && n.taskIds.includes(id)) || (!!n.toolUseId && n.toolUseId === toolId);
       if (RESTART_NOTICE.test(n.summary)) {
-        if ((mine || n.summary.includes(`"${what}"`)) && helper.ended === 'running') { helper.ended = 'no record'; helper.how = n.summary; }
+        if ((mine || n.summary.includes(`"${what}"`)) && helper.ended === 'running') { helper.ended = 'no record'; helper.how = n.summary; over = n.line; }
         continue;
       }
       if (!mine) continue;
+      over = n.line;
       const wasFinished = helper.ended === 'finished';
       helper.ended = ENDED[n.status ?? ''] ?? 'stopped';
       helper.how = n.summary;
@@ -407,13 +445,17 @@ function helpersOf(log: string, calls: Map<string, { name: string; input: Rec; l
       const got = results.get(otherId);
       if (!got || got.isError) continue;
       if (other.name === 'TaskStop' && /Successfully stopped task/.test(got.text) && helper.ended === 'running') {
-        helper.ended = 'stopped'; helper.how = 'Stopped by Claude';
+        helper.ended = 'stopped'; helper.how = 'Stopped by Claude'; over = other.line;
       }
       const output = got.text.match(/<output>([\s\S]*?)<\/output>/)?.[1]?.trim();
-      if (other.name === 'TaskOutput' && /<status>completed<\/status>/.test(got.text) && output && helper.ended === 'running') {
-        helper.ended = 'finished'; helper.report = output;
+      if (other.name === 'TaskOutput' && /<status>completed<\/status>/.test(got.text) && helper.ended === 'running') {
+        helper.ended = 'finished'; over = other.line;
+        if (output) helper.report = output;
       }
     }
+    // Woken again after its last ending, so whatever it found then is not the end of it.
+    if (helper.ended !== 'running' && started > call.line && started > over) { helper.ended = 'running'; delete helper.how; }
+    if (helper.ended === 'running' && inherited(call.line)) { helper.ended = 'no record'; helper.how = 'It belonged to the chat this one was forked from'; }
     const transcript = agent && id ? join(log.replace(/\.jsonl$/, ''), 'subagents', `agent-${id}.jsonl`) : '';
     if (transcript && existsSync(transcript)) {
       helper.transcript = transcript;
@@ -462,6 +504,13 @@ function scheduledOf(calls: Map<string, { name: string; input: Rec; line: number
       wake = call.input.stop === true || typeof call.input.delaySeconds !== 'number' ? undefined
         : { line: call.line, what: `Wake-up in ${call.input.delaySeconds}s: ${str(call.input.reason)}` };
     }
+    // Session jobs stop with the app, but until then they go on, and the next session is not told.
+    if (call.name === 'CronCreate') {
+      const job = obj(results.get(toolId)?.record.toolUseResult);
+      const gone = [...calls.values()].some((c) => c.name === 'CronDelete' && c.line > call.line && !!str(job?.id) && str(c.input.id) === str(job?.id));
+      if (job && !gone) out.push({ line: call.line, what: `${str(job.humanSchedule) || str(call.input.cron)}: ${str(call.input.prompt).replace(/\s+/g, ' ').slice(0, 120)}` });
+      continue;
+    }
     if (call.name !== 'RemoteTrigger') continue;
     let input: Rec | undefined = call.input;
     const raw = str(obj(call.input.__unparsedToolInput)?.raw);
@@ -492,7 +541,9 @@ function answerTo(asked: string, options: Option[], res: Result | undefined): An
   if (!map) return { outcome: 'unread', detail: res.text };
   const value = map[asked];
   const labels = new Set(options.map((o) => o.label));
-  const items = (typeof value === 'string' ? [value] : Array.isArray(value) ? value : [])
+  // Several picks can arrive joined in one string. It is only split when every part is an option.
+  const joined = typeof value === 'string' && !labels.has(value.trim()) ? value.split(', ') : [];
+  const items = (joined.length > 1 && joined.every((v) => labels.has(v.trim())) ? joined : typeof value === 'string' ? [value] : Array.isArray(value) ? value : [])
     .map((v) => str(v).trim()).filter(Boolean)
     .map((text) => ({ text, picked: labels.has(text) }));
   if (!items.length) return { outcome: 'unanswered' };

@@ -1,11 +1,12 @@
 // src/cli/load.ts
-import { closeSync as closeSync2, existsSync as existsSync4, fstatSync, openSync as openSync2, readdirSync as readdirSync2, readFileSync as readFileSync4, readSync as readSync2, statSync as statSync2 } from "node:fs";
-import { basename as basename3, join as join5 } from "node:path";
-import { homedir as homedir3 } from "node:os";
+import { closeSync as closeSync2, existsSync as existsSync4, fstatSync, openSync as openSync2, readdirSync as readdirSync4, readFileSync as readFileSync5, readSync as readSync2, realpathSync as realpathSync3 } from "node:fs";
+import { basename as basename6, join as join7 } from "node:path";
+import { homedir as homedir6 } from "node:os";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // src/transcript/git.ts
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 var REPO_LOCATION_VARS = [
   "GIT_DIR",
@@ -35,10 +36,10 @@ function git(repo, args) {
 function uncommitted(repo) {
   const status = git(repo, ["status", "--porcelain", "--untracked-files=normal"]);
   if (status === void 0) return void 0;
-  return status.split("\n").filter(Boolean).filter((row) => {
-    const path = row.trim().replace(/^\S{1,2}\s+/, "");
+  return status.split("\n").filter(Boolean).filter((row2) => {
+    const path = row2.trim().replace(/^\S{1,2}\s+/, "");
     if (path === ".delulu-handoff" || path.startsWith(".delulu-handoff/")) return false;
-    return path !== ".gitignore" || !onlyDeluluLine(repo, row.trim().startsWith("??"));
+    return path !== ".gitignore" || !onlyDeluluLine(repo, row2.trim().startsWith("??"));
   }).length;
 }
 function onlyDeluluLine(repo, untracked) {
@@ -62,24 +63,10 @@ function onlyDeluluLine(repo, untracked) {
   removed = removed.filter((r) => !moved.includes(r));
   return !removed.length && added.length > 0 && added.every((r) => /^\.delulu-handoff\/?\s*$/.test(r));
 }
-function keepOutOfGit(repo) {
-  if (git(repo, ["rev-parse", "--git-dir"]) === void 0) return "This folder is not a git repository, so nothing keeps .delulu-handoff/ out of copies of it.";
-  const file = join(repo, ".gitignore");
-  const current = existsSync(file) ? readFileSync(file, "utf8") : "";
-  if (/^[ \t]*\.delulu-handoff\/?[ \t\r]*$/m.test(current)) return "";
-  try {
-    writeFileSync(file, `${current && !current.endsWith("\n") ? `${current}
-` : current}.delulu-handoff/
-`);
-    return "Added .delulu-handoff/ to .gitignore.";
-  } catch {
-    return "Could not add .delulu-handoff/ to .gitignore; add it before committing.";
-  }
-}
 
 // src/transcript/repo-key.ts
 import { execFileSync as execFileSync2 } from "node:child_process";
-import { existsSync as existsSync2, realpathSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join as join2 } from "node:path";
 function repoKey(dir) {
   try {
@@ -116,8 +103,8 @@ function discoverRoot(from) {
     return void 0;
   }
   for (; ; ) {
-    if (existsSync2(join2(dir, ".git"))) return dir;
-    if (existsSync2(join2(dir, "HEAD")) && existsSync2(join2(dir, "objects")) && existsSync2(join2(dir, "refs"))) {
+    if (existsSync(join2(dir, ".git"))) return dir;
+    if (existsSync(join2(dir, "HEAD")) && existsSync(join2(dir, "objects")) && existsSync(join2(dir, "refs"))) {
       return basename(dir) === ".git" ? dirname(dir) : dir;
     }
     const parent = dirname(dir);
@@ -137,21 +124,23 @@ var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oc
 var DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 var clock = (d) => `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")} ${d.getHours() < 12 ? "AM" : "PM"}`;
 var clockNow = (d) => `${DAYS[d.getDay()]} ${MONTHS[d.getMonth()]} ${d.getDate()} at ${clock(d)}`;
+var fullDay = (d) => `${DAYS[d.getDay()]} ${MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
 function stampWhen(stamp, now) {
   const m = STAMP.exec(stamp);
   if (!m) return null;
   const [y, mo, d, h, mi, s] = m.slice(1, 7).map(Number);
   const when = new Date(y, mo - 1, d, h, mi, s);
-  if (when.getFullYear() !== y || when.getMonth() !== mo - 1 || when.getDate() !== d) return null;
+  if (when.getFullYear() !== y || when.getMonth() !== mo - 1 || when.getDate() !== d || when.getHours() !== h || when.getMinutes() !== mi) return null;
   const day = `${MONTHS[mo - 1]} ${d}${y === now.getFullYear() ? "" : ` ${y}`}`;
   const midnight = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
   const days = Math.round((midnight(now) - midnight(when)) / 864e5);
   const age = days <= 0 ? "today" : days === 1 ? "yesterday" : `${days} days ago`;
   return { day, age, time: clock(when) };
 }
-function handoffLabel(stamp, now) {
-  const when = stampWhen(stamp, now);
-  return when ? `${when.day} handoff` : stamp;
+function savedWhen(at, now) {
+  const d = new Date(at);
+  const p = (n) => String(n).padStart(2, "0");
+  return stampWhen(`${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`, now);
 }
 
 // src/cli/entry.ts
@@ -168,7 +157,7 @@ function isProgram(moduleUrl) {
 }
 
 // src/cli/extract.ts
-import { closeSync, existsSync as existsSync3, openSync, readdirSync, readFileSync as readFileSync3, readSync } from "node:fs";
+import { closeSync, existsSync as existsSync2, openSync, readdirSync, readFileSync as readFileSync3, readSync } from "node:fs";
 import { basename as basename2, join as join3, resolve } from "node:path";
 
 // src/transcript/files.ts
@@ -309,6 +298,12 @@ function recordCwd(rec) {
   const c = rec.cwd;
   return typeof c === "string" && c ? c : void 0;
 }
+var TURN_TYPES = /* @__PURE__ */ new Set(["user", "assistant", "attachment"]);
+function isTurnRecord(rec) {
+  if (!rec || typeof rec !== "object") return false;
+  const r = rec;
+  return !r.message || r.type === void 0 || TURN_TYPES.has(String(r.type));
+}
 function isSidechain(rec) {
   return !!rec && typeof rec === "object" && rec.isSidechain === true;
 }
@@ -326,7 +321,7 @@ function userTurnEvent(rec, line) {
   if (!Array.isArray(content)) return null;
   const parts = [];
   const images = [];
-  let unsaved = 0;
+  let unsaved2 = 0;
   const carriesResult = content.some((b) => !!b && typeof b === "object" && b.type === "tool_result");
   for (const block of content) {
     if (typeof block === "string") {
@@ -339,18 +334,18 @@ function userTurnEvent(rec, line) {
     else if (b.type === "image" && !carriesResult) {
       const img = imageOf(b);
       if (img) images.push(img);
-      else unsaved++;
+      else unsaved2++;
     }
   }
   if (parts.length && COMPACT_SUMMARY_OPENER.test(parts[0])) return null;
-  if (!parts.length && !images.length && !unsaved) return null;
+  if (!parts.length && !images.length && !unsaved2) return null;
   return {
     kind: "user",
     line,
     text: parts.join("\n\n"),
     parts,
     ...images.length ? { images } : {},
-    ...unsaved ? { imagesUnsaved: unsaved } : {}
+    ...unsaved2 ? { imagesUnsaved: unsaved2 } : {}
   };
 }
 var COMPACT_SUMMARY_OPENER = /^\s*This session is being continued from a previous conversation/i;
@@ -371,7 +366,7 @@ function queuedUserEvent(rec, line) {
   if (a.type !== "queued_command") return null;
   const parts = [];
   const images = [];
-  let unsaved = 0;
+  let unsaved2 = 0;
   if (typeof a.prompt === "string") {
     if (a.prompt.trim()) parts.push(a.prompt);
   } else if (Array.isArray(a.prompt)) {
@@ -382,13 +377,13 @@ function queuedUserEvent(rec, line) {
       else if (b.type === "image") {
         const img = imageOf(b);
         if (img) images.push(img);
-        else unsaved++;
+        else unsaved2++;
       }
     }
   }
   const text = parts.join("\n\n").trim();
-  if (!text && !images.length && !unsaved) return null;
-  const shots = { ...images.length ? { images } : {}, ...unsaved ? { imagesUnsaved: unsaved } : {} };
+  if (!text && !images.length && !unsaved2) return null;
+  const shots = { ...images.length ? { images } : {}, ...unsaved2 ? { imagesUnsaved: unsaved2 } : {} };
   const queued = () => ({ kind: "user", line, text, parts, ...shots });
   const origin = a.origin;
   const originKind = origin && typeof origin === "object" ? origin.kind : void 0;
@@ -414,8 +409,9 @@ function mergeQueued(events, queued) {
   const add = [];
   for (const q of queued) {
     const key = normText(q.text);
-    if (!key || near(key, q.line)) continue;
-    (seen.get(key) ?? seen.set(key, []).get(key)).push(q.line);
+    if (!key && !q.images?.length && !q.imagesUnsaved) continue;
+    if (key && near(key, q.line)) continue;
+    if (key) (seen.get(key) ?? seen.set(key, []).get(key)).push(q.line);
     add.push(q);
   }
   if (!add.length) return events;
@@ -485,6 +481,7 @@ function parseSessionLog(logPath, opts) {
       unreadable.push(line);
       return;
     }
+    if (!isTurnRecord(rec)) return;
     if (!keepSidechain && isSidechain(rec)) return;
     const content = assistantContent(rec);
     if (content) {
@@ -530,7 +527,8 @@ var RESTART_NOTICE = /^No completion record was found/i;
 var APP_NOTICES = /* @__PURE__ */ new Set([
   "I hit my usage limit while you were working, but it has reset now. Please continue from where you left off.",
   "My computer went to sleep while you were working. Please continue from where you left off.",
-  "The app was quit while you were working. Please continue from where you left off."
+  "The app was quit while you were working. Please continue from where you left off.",
+  "Something went wrong while you were working. Please continue from where you left off."
 ]);
 var INTERRUPT = /^\[Request interrupted by user/;
 var COMPACT_SUMMARY = /^\s*This session is being continued from a previous conversation/i;
@@ -543,6 +541,7 @@ function extractSession(log, opts = {}) {
   const prs = /* @__PURE__ */ new Map();
   const prLines = /* @__PURE__ */ new Map();
   const relayed = [];
+  const appTurns = /* @__PURE__ */ new Set();
   readFileSync3(log, "utf8").split("\n").forEach((raw, i) => {
     if (!raw.trim()) return;
     let r;
@@ -554,7 +553,7 @@ function extractSession(log, opts = {}) {
     if (!r) return;
     const line = i + 1;
     const shutdown = r.interruptedByShutdown === true;
-    lines[i] = { type: str(r.type) || void 0, uuid: str(r.uuid) || void 0, at: str(r.timestamp) || void 0, shutdown };
+    lines[i] = { session: str(r.sessionId) || void 0, type: str(r.type) || void 0, uuid: str(r.uuid) || void 0, at: str(r.timestamp) || void 0, shutdown };
     if (r.isSidechain === true) return;
     if (r.type === "assistant" || r.type === "user" || r.type === "system" && /^model_refusal/.test(str(r.subtype))) flow.push({ line, rec: r });
     if (r.type === "pr-link" && typeof r.prNumber === "number") {
@@ -562,9 +561,11 @@ function extractSession(log, opts = {}) {
       prLines.set(r.prNumber, line);
     }
     const peer = r.type === "user" && obj(r.origin)?.kind === "peer" ? obj(r.origin) : void 0;
-    if (peer) relayed.push({ kind: "relayed", line, ...str(r.timestamp) ? { at: str(r.timestamp) } : {}, from: str(peer.name) || str(peer.from), text: str(peer.body) });
+    if (peer && !peer.handback && !peer.senderTaskId) relayed.push({ kind: "relayed", line, ...str(r.timestamp) ? { at: str(r.timestamp) } : {}, from: str(peer.name) || str(peer.from), text: str(peer.body) });
     const originKind = obj(r.origin)?.kind;
-    const fromHuman = originKind === void 0 || originKind === "human";
+    const byApp = r.type === "user" && (r.turnOrigin === "host_synthetic" || r.turnOrigin === "scheduled");
+    if (byApp) appTurns.add(line);
+    const fromHuman = !byApp && (originKind === void 0 || originKind === "human");
     if (r.type === "user") {
       const content = obj(r.message)?.content;
       const blocks = Array.isArray(content) ? content.map(obj) : [];
@@ -633,6 +634,10 @@ function extractSession(log, opts = {}) {
     }
     if (ev.kind !== "user") continue;
     before = "";
+    if (appTurns.has(ev.line)) {
+      notices.push({ line: ev.line, text: (ev.text ?? "").trim() });
+      continue;
+    }
     placed.add(ev.line);
     const text = (ev.text ?? "").trim();
     placedText.add(text.replace(/\s+/g, " "));
@@ -672,14 +677,25 @@ function extractSession(log, opts = {}) {
     turns.push({ kind: "said", line: ev.line, ...atOf(ev.line), text: words, how, ...words === "Try again" ? { maybeApp: true } : {}, ...shots, ...pasteOf(words) });
   }
   const unplaced = candidates.filter((c) => !inCopy(c.line) && !placed.has(c.line) && !(c.queued && placedText.has(c.queued.replace(/\s+/g, " ")))).map((c) => c.line);
-  const helpers = helpersOf(log, calls, results, notifications.filter((n) => !inCopy(n.line)));
+  const own = [...lines].reverse().find((l) => l?.session)?.session;
+  const helpers = helpersOf(
+    log,
+    calls,
+    results,
+    notifications.filter((n) => !inCopy(n.line)),
+    (line) => {
+      const s = lines[line - 1]?.session;
+      return !!own && !!s && s !== own;
+    },
+    (line) => (line === Infinity ? [...lines].reverse().find((l) => l?.at)?.at : lines[line - 1]?.at) ?? ""
+  );
   const startedAt = lines.find((l, i) => l?.at && !inCopy(i + 1))?.at;
   const appLines = new Set(flow.filter((f) => obj(f.rec.message)?.model === "<synthetic>").map((f) => f.line));
   let ended = endingOf(flow, inCopy);
   const saves = flow.filter((f) => !inCopy(f.line) && isSave(f.rec)).map((f) => f.line);
   if (ended?.kind === "mid-action") {
     const at = ended.line;
-    const spoke = Math.max(0, ...flow.filter((f) => f.line < at && f.rec.type === "user" && f.rec.isMeta !== true && !obj(f.rec.message)?.content?.some?.((b) => obj(b)?.type === "tool_result") && textOf(obj(f.rec.message)?.content).trim()).map((f) => f.line));
+    const spoke = flow.filter((f) => f.line < at && f.rec.type === "user" && f.rec.isMeta !== true && !obj(f.rec.message)?.content?.some?.((b) => obj(b)?.type === "tool_result") && textOf(obj(f.rec.message)?.content).trim()).reduce((m, f) => Math.max(m, f.line), 0);
     if (saves.some((l) => l > spoke)) ended = void 0;
   }
   const all = [...turns, ...relayed.filter((t) => !inCopy(t.line))].sort((a, b) => a.line - b.line);
@@ -743,7 +759,8 @@ function endingOf(flow, inCopy) {
   return tail;
 }
 function appMarkupOff(t) {
-  return t.replace(/<bash-input>([\s\S]*?)<\/bash-input>(?:<bash-stdout>[\s\S]*?<\/bash-stdout>)?(?:<bash-stderr>[\s\S]*?<\/bash-stderr>)?/g, (_, cmd) => `! ${cmd.trim()}`).replace(/<pasted_content id="([^"]*)">\n?([\s\S]*?)\n?<\/pasted_content id="\1">/g, "$2").trim();
+  return t.replace(/<bash-input>([\s\S]*?)<\/bash-input>(?:\s*<bash-stdout>[\s\S]*?<\/bash-stdout>)?(?:\s*<bash-stderr>[\s\S]*?<\/bash-stderr>)?/g, (_, cmd) => `! ${cmd.trim()}`).replace(/<pasted_content id="([^"]*)">\n?([\s\S]*?)\n?<\/pasted_content id="\1">/g, (_, _id, body) => `Pasted, not typed:
+${body.replace(/^/gm, "> ")}`).trim();
 }
 function pasteOf(words) {
   const head = words.match(/^<!-- attach: (.*?) -->\n/);
@@ -755,18 +772,27 @@ function pasteOf(words) {
   return { pasted: { source: head[1], text: pasted }, typed: rest.slice(i).join("\n").trim() };
 }
 var ENDED = { completed: "finished", failed: "failed", killed: "stopped", stopped: "stopped" };
-function helpersOf(log, calls, results, told) {
+var MOVED = /^Command (?:running in background with ID|was moved to the background \(ID|was manually backgrounded by)/;
+function wakes(call, res, id) {
+  if (!res || res.isError) return false;
+  const result = obj(res.record.toolUseResult);
+  if (call.name === "Agent" || call.name === "Task") return str(result?.agentId) === id;
+  if (call.name !== "SendMessage" || result?.success === false || /final report follows/.test(res.text)) return false;
+  return str(call.input.to) === id || str(obj(result?.pin)?.id) === id || str(result?.resumedAgentId) === id;
+}
+function helpersOf(log, calls, results, told, inherited, at) {
   const out = [];
   const metas = metasOf(log);
   for (const [toolId, call] of calls) {
     const agent = call.name === "Agent" || call.name === "Task";
     const workflow = call.name === "Workflow";
-    if (!agent && !workflow && !(call.name === "Bash" && call.background)) continue;
+    const monitor = call.name === "Monitor";
     const res = results.get(toolId);
+    if (!agent && !workflow && !monitor && !(call.name === "Bash" && (call.background || !!obj(res?.record.toolUseResult)?.backgroundTaskId || MOVED.test(res?.text ?? "")))) continue;
     if (res && REFUSAL.test(res.text)) continue;
     const result = obj(res?.record.toolUseResult);
-    const id = str(result?.agentId) || str(result?.backgroundTaskId) || res?.text.match(/agentId: (\w+)/)?.[1] || res?.text.match(/background with ID: (\w+)/)?.[1] || void 0;
-    const what = str(call.input.description) || str(call.input.command) || str(call.input.name);
+    const id = str(result?.agentId) || str(result?.backgroundTaskId) || str(result?.taskId) || res?.text.match(/agentId: (\w+)/)?.[1] || res?.text.match(/background with ID: (\w+)/)?.[1] || res?.text.match(/^Workflow launched[^\n]*Task ID: (\w+)/)?.[1] || void 0;
+    const what = str(call.input.description) || str(call.input.command) || str(call.input.name) || str(result?.workflowName) || "unnamed";
     const helper = { kind: agent ? "agent" : workflow ? "workflow" : "command", line: call.line, what, ...id ? { id } : {}, ended: "running" };
     if (res?.isError && /^Tool permission request failed|auto mode cannot determine/.test(res.text.trim())) {
       out.push({ ...helper, ended: "not started", how: res.text.trim().split("\n")[0] });
@@ -776,23 +802,35 @@ function helpersOf(log, calls, results, told) {
       out.push({ ...helper, ended: "stopped", how: "Stopped by the user" });
       continue;
     }
-    const async = call.background || result?.isAsync === true || !!result?.backgroundTaskId;
+    if (res?.isError && (call.background || monitor)) {
+      out.push({ ...helper, ended: "failed", how: res.text.trim().split("\n")[0] });
+      continue;
+    }
+    const until = monitor && typeof result?.timeoutMs === "number" ? Date.parse(at(call.line)) + result.timeoutMs : NaN;
+    if (until < Date.parse(at(Infinity))) helper.ended = "finished";
+    const async = call.background || monitor || result?.isAsync === true || !!result?.backgroundTaskId || MOVED.test(res?.text ?? "") || workflow && (/launched|running/.test(str(result?.status)) || /^Workflow (?:launched|running)/.test(res?.text ?? ""));
     if (!async && res) {
       const died = /^Agent terminated early/.test(res.text.trim());
       helper.ended = res.isError || died ? "failed" : "finished";
       if (died) helper.how = res.text.trim().split("\n")[0];
       else if (!res.isError && res.text.trim()) helper.report = res.text.trim();
     }
+    let started = call.line;
+    let over = 0;
+    for (const [otherId, other] of calls) if (id && other.line > call.line && wakes(other, results.get(otherId), id)) started = other.line;
     for (const n of told) {
+      if (n.line < call.line) continue;
       const mine = id && n.taskIds.includes(id) || !!n.toolUseId && n.toolUseId === toolId;
       if (RESTART_NOTICE.test(n.summary)) {
         if ((mine || n.summary.includes(`"${what}"`)) && helper.ended === "running") {
           helper.ended = "no record";
           helper.how = n.summary;
+          over = n.line;
         }
         continue;
       }
       if (!mine) continue;
+      over = n.line;
       const wasFinished = helper.ended === "finished";
       helper.ended = ENDED[n.status ?? ""] ?? "stopped";
       helper.how = n.summary;
@@ -807,15 +845,25 @@ function helpersOf(log, calls, results, told) {
       if (other.name === "TaskStop" && /Successfully stopped task/.test(got.text) && helper.ended === "running") {
         helper.ended = "stopped";
         helper.how = "Stopped by Claude";
+        over = other.line;
       }
       const output = got.text.match(/<output>([\s\S]*?)<\/output>/)?.[1]?.trim();
-      if (other.name === "TaskOutput" && /<status>completed<\/status>/.test(got.text) && output && helper.ended === "running") {
+      if (other.name === "TaskOutput" && /<status>completed<\/status>/.test(got.text) && helper.ended === "running") {
         helper.ended = "finished";
-        helper.report = output;
+        over = other.line;
+        if (output) helper.report = output;
       }
     }
+    if (helper.ended !== "running" && started > call.line && started > over) {
+      helper.ended = "running";
+      delete helper.how;
+    }
+    if (helper.ended === "running" && inherited(call.line)) {
+      helper.ended = "no record";
+      helper.how = "It belonged to the chat this one was forked from";
+    }
     const transcript = agent && id ? join3(log.replace(/\.jsonl$/, ""), "subagents", `agent-${id}.jsonl`) : "";
-    if (transcript && existsSync3(transcript)) {
+    if (transcript && existsSync2(transcript)) {
       helper.transcript = transcript;
       if (helper.ended !== "finished") {
         try {
@@ -861,6 +909,12 @@ function scheduledOf(calls, results) {
     if (call.name === "ScheduleWakeup") {
       wake = call.input.stop === true || typeof call.input.delaySeconds !== "number" ? void 0 : { line: call.line, what: `Wake-up in ${call.input.delaySeconds}s: ${str(call.input.reason)}` };
     }
+    if (call.name === "CronCreate") {
+      const job = obj(results.get(toolId)?.record.toolUseResult);
+      const gone = [...calls.values()].some((c) => c.name === "CronDelete" && c.line > call.line && !!str(job?.id) && str(c.input.id) === str(job?.id));
+      if (job && !gone) out.push({ line: call.line, what: `${str(job.humanSchedule) || str(call.input.cron)}: ${str(call.input.prompt).replace(/\s+/g, " ").slice(0, 120)}` });
+      continue;
+    }
     if (call.name !== "RemoteTrigger") continue;
     let input = call.input;
     const raw = str(obj(call.input.__unparsedToolInput)?.raw);
@@ -893,7 +947,8 @@ function answerTo(asked, options, res) {
   if (!map) return { outcome: "unread", detail: res.text };
   const value = map[asked];
   const labels = new Set(options.map((o) => o.label));
-  const items = (typeof value === "string" ? [value] : Array.isArray(value) ? value : []).map((v) => str(v).trim()).filter(Boolean).map((text) => ({ text, picked: labels.has(text) }));
+  const joined = typeof value === "string" && !labels.has(value.trim()) ? value.split(", ") : [];
+  const items = (joined.length > 1 && joined.every((v) => labels.has(v.trim())) ? joined : typeof value === "string" ? [value] : Array.isArray(value) ? value : []).map((v) => str(v).trim()).filter(Boolean).map((text) => ({ text, picked: labels.has(text) }));
   if (!items.length) return { outcome: "unanswered" };
   const notes = str(obj(obj(result?.annotations)?.[asked])?.notes).trim();
   return { outcome: "answered", items, ...notes ? { notes } : {} };
@@ -1023,9 +1078,11 @@ function commandArgsProse(t) {
 }
 
 // src/cli/limits.ts
-var ONE_READ_BYTES = 27e3;
-var RESUME_LINES_BYTES = 1500;
-var HANDOFF_BYTES = ONE_READ_BYTES - RESUME_LINES_BYTES;
+var RESUME_BYTES = 22e3;
+var ERROR_CHARS = 600;
+var FIND_CHARS = 4e3;
+var HIT_CHARS = 400;
+var ROWS = 12;
 
 // src/cli/name.ts
 function nameWords(raw) {
@@ -1037,7 +1094,7 @@ function nameInTitle(text) {
 
 // src/cli/resolve-log.ts
 import { homedir as homedir2 } from "node:os";
-import { join as join4 } from "node:path";
+import { basename as basename3, dirname as dirname2, join as join4 } from "node:path";
 function claudeHome() {
   const v = process.env.CLAUDE_CONFIG_DIR?.trim();
   return v ? v : join4(homedir2(), ".claude");
@@ -1052,6 +1109,17 @@ function projectSlugs(repo) {
   const raw = repo.replace(/[^a-zA-Z0-9]/g, "-");
   return [.../* @__PURE__ */ new Set([strict, legacy, raw])];
 }
+function sessionFolder(log, records) {
+  const filed = basename3(dirname2(log));
+  const seen = /* @__PURE__ */ new Set();
+  for (const m of records.matchAll(/"cwd":("(?:[^"\\]|\\.)*")/g)) {
+    try {
+      seen.add(JSON.parse(m[1]));
+    } catch {
+    }
+  }
+  return [...seen].find((f) => projectSlugs(f).includes(filed)) ?? [...seen][0];
+}
 var SLUG_MAX = 200;
 function truncateSlug(slug, original) {
   if (slug.length <= SLUG_MAX) return slug;
@@ -1060,197 +1128,555 @@ function truncateSlug(slug, original) {
   return `${slug.slice(0, SLUG_MAX)}-${Math.abs(h).toString(36)}`;
 }
 
-// src/cli/load.ts
-var STAMPED = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(?:-\d+)?$/;
-function handoffs(base) {
+// src/cli/session.ts
+import { readdirSync as readdirSync2 } from "node:fs";
+import { homedir as homedir3 } from "node:os";
+import { basename as basename4, dirname as dirname3, join as join5 } from "node:path";
+
+// src/cli/redact.ts
+var SECRETS = new RegExp([
+  "\\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}",
+  "\\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}",
+  "\\bsk_[A-Za-z0-9]{24,}",
+  "\\b(?:sbp|npg|mhk|mhk_live|mhk_test)_[A-Za-z0-9]{16,}",
+  "\\bglpat-[A-Za-z0-9_-]{16,}",
+  "\\bhf_[A-Za-z0-9]{20,}",
+  "\\bSG\\.[A-Za-z0-9_-]{16,}\\.[A-Za-z0-9_-]{16,}",
+  "\\bGOCSPX-[A-Za-z0-9_-]{16,}",
+  "\\bsb_secret_[A-Za-z0-9_-]{16,}",
+  "\\bgh[pousr]_[A-Za-z0-9]{20,}",
+  "\\bgithub_pat_[A-Za-z0-9_]{20,}",
+  "\\bxox[abprs]-[A-Za-z0-9-]{10,}",
+  "\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b",
+  "\\bAIza[A-Za-z0-9_-]{30,}",
+  "\\bya29\\.[A-Za-z0-9_-]{20,}",
+  "https://(?:hooks\\.slack\\.com/services|discord(?:app)?\\.com/api/webhooks)/[A-Za-z0-9/_-]+",
+  // A long name_token mixing case and digits, except id prefixes that are not secrets.
+  "\\b(?!(?:req|trig|cse|dpl|env|msg|toolu)_)[A-Za-z][A-Za-z0-9]{2,40}_(?=[A-Za-z0-9]{0,200}?[0-9])(?=[A-Za-z0-9]{0,200}?[a-z])(?=[A-Za-z0-9]{0,200}?[A-Z])[A-Za-z0-9]{24,}\\b",
+  "\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}",
+  "Bearer\\s+[A-Za-z0-9._~+/=-]{20,}",
+  "Basic\\s+(?=[A-Za-z0-9+/]*[0-9])[A-Za-z0-9+/]{16,}={0,2}",
+  "-----BEGIN[A-Z ]*PRIVATE KEY-----(?:[\\s\\S]*?-----END[A-Z ]*PRIVATE KEY-----)?",
+  "\\b[a-zA-Z][a-zA-Z0-9+.-]{0,30}://[^\\s:@/]{0,200}:[^\\s/]{4,500}@"
+].join("|"), "g");
+var ASSIGNED = /(?:\b[A-Za-z0-9_]{0,60})?(?:PASSWORD|PASSWD|SECRET|TOKEN|CREDENTIAL|_KEY|API[-_ ]?KEY)[A-Za-z0-9_]{0,60}\s{0,9}[=:]\s{0,9}(?=[^\s,]{0,200}?[A-Za-z])(?=[^\s,]{0,200}?[0-9])[^\s,]{12,}/gi;
+var ASSIGNED_PASSWORD = /(?:\b[A-Za-z0-9_]{0,60})?(?:PASSWORD|PASSWD|SECRET)[A-Za-z0-9_]{0,60}\s{0,9}=\s{0,9}[^\s,]{8,}/gi;
+var QUOTED = /(?:\b[A-Za-z0-9_]{0,60})?(?:PASSWORD|PASSWD|SECRET|TOKEN|CREDENTIAL|_KEY|API[-_ ]?KEY)[A-Za-z0-9_]{0,60}["']?\s{0,9}[=:]\s{0,9}(?:"[^"\n]{8,}"|'[^'\n]{8,}')/gi;
+var TOLD = /\b(?:password|passwd|passcode)\s{0,3}(?::|is)\s{0,3}(?=[^\s,]{0,60}?[0-9])[^\s,]{6,60}/gi;
+var EMAIL = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,128}@[A-Za-z0-9.-]{1,255}\.([A-Za-z]{2,24})\b/g;
+var FILE_EXT = /* @__PURE__ */ new Set(["ts", "tsx", "js", "jsx", "mjs", "cjs", "json", "md", "py", "css", "html", "yml", "yaml", "sh"]);
+function makeRedactor(o = {}) {
+  const keep = new Set([o.ownEmail ?? "", ...o.typedEmails ?? []].map((e) => e.trim().toLowerCase()).filter(Boolean));
+  return (t) => t.replace(SECRETS, "[redacted-secret]").replace(QUOTED, "[redacted-secret]").replace(ASSIGNED, "[redacted-secret]").replace(ASSIGNED_PASSWORD, "[redacted-secret]").replace(TOLD, "[redacted-secret]").replace(EMAIL, (m, tld, at, all) => keep.has(m.toLowerCase()) || FILE_EXT.has(tld.toLowerCase()) || all[at - 1] === "/" ? m : "[redacted-email]");
+}
+function clipText(t, n, redact) {
+  const chars = Array.from(redact(t));
+  return chars.length <= n ? chars.join("") : `${chars.slice(0, n - 1).join("")}\u2026`;
+}
+
+// src/cli/session.ts
+function sessionInput(log, root, from, saves) {
+  const kept = new Set(saves.map((s) => s.session));
+  let siblings = [];
+  try {
+    siblings = readdirSync2(dirname3(log)).filter((f) => f.endsWith(".jsonl") && kept.has(basename4(f, ".jsonl"))).map((f) => join5(dirname3(log), f));
+  } catch {
+  }
+  const ex = extractSession(log, { siblings });
+  const typed = ex.turns.flatMap((t) => t.kind === "said" ? [...t.text.matchAll(/(?<![\w.+-])[\w.+-]{1,128}@[\w-]{1,63}\.[\w.-]{1,190}/g)].map((m) => m[0].replace(/[.-]+$/, "")) : []);
+  const email = git(from, ["config", "user.email"]);
+  const commit = git(from, ["rev-parse", "--short", "HEAD"]);
+  const branch = git(from, ["symbolic-ref", "-q", "--short", "HEAD"]) || (commit ? `detached at ${commit}` : void 0);
+  const since = ex.startedAt ? git(from, ["log", `--since=${ex.startedAt}`, ...email ? [`--author=${email}`] : [], "--format=%h%x09%s", "-n", "50"]) : void 0;
+  const commits = (since ?? "").split("\n").filter(Boolean).map((l) => {
+    const [sha, ...rest] = l.split("	");
+    return { sha, subject: rest.join("	") };
+  });
+  return {
+    project: basename4(root),
+    root,
+    transcript: log.replace(homedir3(), "~"),
+    ex,
+    redact: makeRedactor({ ownEmail: email, typedEmails: typed }),
+    ...commit ? { repo: { folder: from, branch, commit, uncommitted: uncommitted(from), commits } } : {}
+  };
+}
+
+// src/cli/store.ts
+import { createHash } from "node:crypto";
+import { existsSync as existsSync3, readdirSync as readdirSync3, readFileSync as readFileSync4 } from "node:fs";
+import { homedir as homedir4 } from "node:os";
+import { basename as basename5, join as join6 } from "node:path";
+var STAMPED = /^(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})(?:-(\d+))?$/;
+var OLD_FOLDER = ".delulu-handoff";
+var storeHome = () => process.env.DELULU_HOME?.trim() || join6(homedir4(), ".delulu");
+function projectRoot(dir) {
+  const here = repoKey(dir);
+  const main2 = (git(here, ["worktree", "list", "--porcelain"]) ?? "").match(/^worktree (.+)$/m)?.[1];
+  return main2 && existsSync3(main2) ? repoKey(main2) : here;
+}
+function projectStore(root) {
+  const slug = basename5(root).normalize("NFC").replace(/[^\p{L}\p{N}]+/gu, "-").slice(0, 40);
+  return join6(storeHome(), `${slug}-${createHash("sha256").update(root).digest("hex").slice(0, 8)}`);
+}
+var savedLine = (at) => `Saved: ${at.toISOString()}`;
+function savedTime(folder, head) {
+  const own = Date.parse(head.match(/^Saved: (\S+)$/m)?.[1] ?? "");
+  if (!Number.isNaN(own)) return own;
+  const [, y, mo, d, h, mi, s] = (folder.match(STAMPED) ?? []).map(Number);
+  return new Date(y, mo - 1, d, h, mi, s).getTime();
+}
+function savesIn(base, project) {
   let names;
   try {
-    names = readdirSync2(base);
+    names = readdirSync3(base);
   } catch {
     return [];
   }
   return names.flatMap((folder) => {
-    if (!STAMPED.test(folder)) return [];
-    const file = join5(base, folder, "handoff.md");
-    if (!existsSync4(file)) return [];
-    let created = 0;
-    try {
-      const s = statSync2(join5(base, folder));
-      created = s.birthtimeMs > 0 ? s.birthtimeMs : s.mtimeMs;
-    } catch {
-    }
+    const dir = join6(base, folder);
+    const file = join6(dir, "handoff.md");
+    if (!STAMPED.test(folder) || !existsSync3(file)) return [];
     let head = "";
     try {
       head = readFileSync4(file, "utf8").slice(0, 2e3);
     } catch {
     }
-    const session = basename3(head.match(/^Transcript: (\S+\.jsonl)/m)?.[1] ?? "", ".jsonl") || void 0;
-    return [{ folder, file, created, name: nameWords(nameInTitle(head) ?? "") || void 0, session }];
-  }).sort((a, b) => b.created - a.created || (a.folder < b.folder ? 1 : -1));
+    const session = head.match(/^Transcript: .*?([^/\s]+)\.jsonl/m)?.[1];
+    const name = nameWords(nameInTitle(head) ?? "");
+    return [{
+      folder,
+      dir,
+      file,
+      created: savedTime(folder, head),
+      project: head.match(/^Project: (.+)$/m)?.[1] ?? project,
+      ...name ? { name } : {},
+      ...session ? { session } : {}
+    }];
+  });
 }
+var newestFirst = (a, b) => b.created - a.created || b.folder.localeCompare(a.folder, "en", { numeric: true });
+function projectSaves(root) {
+  return [projectStore(root), ...checkouts(root).map((t) => join6(t, OLD_FOLDER))].flatMap((b) => savesIn(b, root)).sort(newestFirst);
+}
+function allSaves() {
+  let projects;
+  try {
+    projects = readdirSync3(storeHome());
+  } catch {
+    return [];
+  }
+  return projects.flatMap((p) => savesIn(join6(storeHome(), p), p)).sort(newestFirst);
+}
+
+// src/cli/write.ts
+import { homedir as homedir5 } from "node:os";
+var ENDING = {
+  limit: "on a usage limit",
+  "app-error": "on an app error",
+  safeguard: "on a request the model's safeguards blocked",
+  "mid-action": "in the middle of an action"
+};
+var section = (name, body) => `## ${name}
+${body}`;
+var page = (parts) => `${parts.filter(Boolean).join("\n\n")}
+`.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "");
+var WITH_SUMMARY = { chars: 500, reply: 0 };
+var WITHOUT = { chars: 1200, reply: 4e3 };
+var HANDOFF_BYTES = 16e3;
+var LEAST_MESSAGES = 5;
+function renderHandoff(i) {
+  const { ex, redact } = i;
+  const note = i.note?.trim();
+  const parts = [topLines(i), section("Last agent's summary (not checked, so confirm anything it calls done, committed or pushed with git)", note ? nest(redact(note)) : "No summary was written when this was saved.")];
+  const running = [...unfinished(ex, redact), ...ex.scheduled.map((s) => `- Scheduled: ${redact(s.what)}`)];
+  if (running.length) parts.push(section("Still running when saved", running.join("\n")));
+  if (i.repo) parts.push(section(i.rebuilt ? "Repo now" : "Repo when saved", repoPart(i, i.repo, 0)));
+  const show = note ? WITH_SUMMARY : WITHOUT;
+  const last = lastExchange(ex, redact, show.reply);
+  if (last) parts.push(section("Last exchange", last));
+  const said = messageLines(i.rebuilt ? { ...ex, turns: ex.turns.map((t) => t.kind === "said" && t.images ? { ...t, images: void 0, imagesUnsaved: t.images.length } : t) } : ex, redact, false);
+  const shown = [];
+  let room = HANDOFF_BYTES - parts.reduce((n, p) => n + Buffer.byteLength(p), 0);
+  for (const m of said) {
+    const cut = clipText(m, show.chars, (t) => t);
+    room -= Buffer.byteLength(cut) + 2;
+    if (room < 0 && shown.length >= LEAST_MESSAGES) break;
+    shown.push(cut);
+  }
+  const left = said.length - shown.length;
+  if (shown.length) parts.push(section("The user's last messages, newest first", `${shown.join("\n\n")}${left > 0 ? `
+
+(${left} earlier ${left === 1 ? "one is" : "ones are"} in ${i.rebuilt ? "the transcript" : "messages.md"})` : ""}`));
+  return page(parts);
+}
+function topLines(i) {
+  const { ex, redact } = i;
+  const top = [`# ${i.name ? `${i.name} \xB7 ` : ""}${i.project} handoff \xB7 saved ${fullDay(i.savedAt)}`, `Transcript: ${i.transcript} (the whole session, while Claude Code keeps it)`, savedLine(i.savedAt), `Project: ${i.root}`];
+  if (ex.copied) top.push("This chat was reopened from an earlier one. What came before that one was saved is in its own handoff, not repeated here.");
+  if (ex.ended) top.push(`The session ended ${ENDING[ex.ended.kind]}: ${redact(ex.ended.text).replace(/:\s*$/, "")}`);
+  const lost = [...ex.unplaced, ...ex.unreadable].sort((a, b) => a - b);
+  if (lost.length) top.push(`delulu could not read ${lost.length} entr${lost.length === 1 ? "y" : "ies"} of the transcript (line${lost.length === 1 ? "" : "s"} ${lost.slice(0, 20).join(", ")}${lost.length > 20 ? ", \u2026" : ""}); a message may be missing there.`);
+  return top.join("\n");
+}
+function repoPart(i, r, listed) {
+  const dirty = r.uncommitted === void 0 ? "uncommitted files unknown" : r.uncommitted === 0 ? "no uncommitted files" : `${r.uncommitted} uncommitted file${r.uncommitted === 1 ? "" : "s"}`;
+  const lines = [`Branch \`${i.redact(r.branch ?? "unknown")}\` at \`${r.commit ?? "unknown"}\`, ${dirty}`];
+  if (r.folder !== i.root) lines.push(`In: ${r.folder}`);
+  if (listed) lines.push("Commits this session:", ...r.commits.slice(0, listed).map((c) => `- \`${c.sha}\` ${i.redact(c.subject)}`));
+  else if (r.commits.length) lines.push(`${r.commits.length}${r.commits.length === 50 ? " or more" : ""} commit${r.commits.length === 1 ? "" : "s"} this session, the last: ${i.redact(r.commits[0].subject)}`);
+  for (const pr of i.ex.prs) lines.push(`Pull request #${pr.number} in ${pr.repo}: ${pr.url}`);
+  return lines.join("\n");
+}
+function lastExchange(ex, redact, chars) {
+  const lastSave = ex.saves.at(-1) ?? Infinity;
+  const spoke = ex.turns.filter((t) => t.kind === "said" && t.line < lastSave && !t.text.startsWith("/delulu:handoff")).reduce((m, t) => Math.max(m, t.line), 0);
+  const save = Math.min(lastSave, ...ex.saves.filter((l) => l > spoke));
+  const reply = ex.replies.filter((r) => r.line < save).at(-1);
+  const command = ex.turns.find((t) => t.kind === "said" && t.line === save && t.text.startsWith("/delulu:handoff"));
+  const added = command?.kind === "said" ? command.text.replace(/^\/delulu:handoff\s*/, "") : "";
+  const lines = [];
+  if (reply && chars) {
+    const text = clipText(reply.text, chars, redact);
+    lines.push(`The agent's last reply:
+${nest(text)}${text.endsWith("\u2026") ? ` (the rest is at line ${reply.line} of the transcript)` : ""}`);
+  }
+  if (added) lines.push(`When saving, the user added: ${redact(added)}`);
+  return lines.join("\n\n");
+}
+var RECOMMENDED = /\s*\(Recommended\)\s*$/i;
+var OUTCOME = {
+  "app-closed": "the app closed before an answer",
+  declined: "declined to answer",
+  unanswered: "closed without answering",
+  open: "still open when saved",
+  failed: "no answer was recorded",
+  unread: "no answer was recorded"
+};
+function answerText(q, redact) {
+  const a = q.answer;
+  if (a.outcome !== "answered") return OUTCOME[a.outcome].replace(/^./, (c) => c.toUpperCase());
+  const items = a.items.map((it) => {
+    if (!it.picked) return `wrote: ${redact(it.text)}`;
+    const label2 = it.text.replace(RECOMMENDED, "");
+    if (label2 !== it.text) return `took the agent's recommendation "${redact(label2)}"`;
+    const desc = q.options.find((o) => o.label === it.text)?.description;
+    return `picked "${redact(label2)}"${desc && label2.split(/\s+/).length <= 3 ? ` (${redact(desc)})` : ""}`;
+  });
+  return `The user ${items.join("; ")}${a.notes ? ` \xB7 notes: ${redact(a.notes)}` : ""}`;
+}
+function imageExt(mediaType) {
+  const sub = (mediaType.toLowerCase().split("/")[1] ?? "").split("+")[0].replace(/[^a-z0-9]/g, "");
+  return sub === "jpeg" ? "jpg" : sub || "img";
+}
+var KIND = { agent: "Subagent", command: "Background command", workflow: "Workflow" };
+function unfinished(ex, redact) {
+  return ex.helpers.filter((h) => h.ended === "running").map((h) => `- ${KIND[h.kind]} "${clipText(h.what.replace(/\s+/g, " "), 160, redact)}"${h.transcript ? ` \xB7 transcript: ${h.transcript.replace(homedir5(), "~")}` : ""}`);
+}
+function imageFiles(ex) {
+  const files = /* @__PURE__ */ new Map();
+  let n = 0;
+  for (const t of ex.turns) {
+    if (t.kind === "said" && t.images?.length) files.set(t.line, t.images.map((im) => `image-${++n}.${imageExt(im.mediaType)}`));
+  }
+  return files;
+}
+var indent = (text) => text.replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").split("\n").map((l, k) => k === 0 || !l ? l : `  ${l}`).join("\n");
+function nest(text) {
+  let code = false;
+  const lines = text.split("\n").map((l) => {
+    if (/^\s*(?:```|~~~)/.test(l)) code = !code;
+    return { l, level: code ? 0 : l.match(/^(#{1,6}) /)?.[1].length ?? 0 };
+  });
+  const shift = Math.max(0, 3 - Math.min(7, ...lines.map((x) => x.level || 7)));
+  return lines.map(({ l, level }) => level && shift ? `${"#".repeat(Math.min(6, level + shift) - level)}${l}` : l).join("\n");
+}
+function messageLines(ex, redact, whole) {
+  const out = [];
+  const images = imageFiles(ex);
+  const at = (names) => names.map((n) => `images/${n}`).join(", ");
+  for (const t of [...ex.turns].reverse()) {
+    if (t.kind === "said") {
+      const saving = t.text.match(/^\/delulu:handoff\s*([\s\S]*)$/);
+      if (saving && !saving[1].trim()) continue;
+      const sent = saving ? "(when saving) " : t.how === "queued" ? "(sent while the agent worked) " : "";
+      const body = saving ? saving[1] : t.pasted ? `pasted ${t.pasted.text.split("\n").length} lines from ${t.pasted.source}${whole ? "" : " (in messages.md)"}, then wrote: ${t.typed ?? ""}${whole ? `
+${t.pasted.text.replace(/^/gm, "> ")}` : ""}` : t.text;
+      const files = images.get(t.line) ?? [];
+      if (!body.trim() && !files.length && t.imagesUnsaved) {
+        out.push(`- ${sent}Sent ${t.imagesUnsaved === 1 ? "an image" : `${t.imagesUnsaved} images`}`);
+        continue;
+      }
+      if (!body.trim() && files.length) {
+        out.push(`- ${sent}Sent ${files.length === 1 ? "an image" : `${files.length} images`}: ${at(files)}`);
+        continue;
+      }
+      out.push(`- ${sent}${indent(redact(body))}${t.maybeApp ? " (may be the app's retry button)" : ""}${files.length ? `
+  ${files.length === 1 ? "Image" : "Images"}: ${at(files)}` : ""}`);
+    } else if (t.kind === "asked") {
+      for (const q of [...t.questions].reverse()) out.push(`- Asked: "${indent(redact(q.question))}"
+  ${indent(answerText(q, redact))}`);
+    } else if (t.kind === "stopped") out.push(`- ${t.appClosed ? "The app closed while the agent was working" : "Stopped the agent"}`);
+    else if (t.kind === "refused") out.push(`- Turned down ${t.tool}${t.what.trim() ? `: ${redact(t.what)}` : ""}`);
+    else if (whole) out.push(`- Another session ("${t.from}") sent this, not the user: ${indent(redact(t.text))}`);
+  }
+  return out;
+}
+
+// src/cli/load.ts
 var say = (text) => {
   process.stdout.write(`${text}
 `);
 };
-var label = (h, now) => h.name ?? handoffLabel(h.folder, now);
+var short = (path) => path.replace(homedir6(), "~");
+var script = () => `node "${fileURLToPath2(import.meta.url)}"`;
+var label = (h, now) => h.name ?? `${savedWhen(h.created, now).day} handoff`;
+var row = (h, now) => {
+  const w = savedWhen(h.created, now);
+  return `- ${label(h, now)} \xB7 ${w.day} at ${w.time}, ${w.age}`;
+};
 function main() {
   const argv = process.argv.slice(2);
   let where = process.cwd();
-  let list = false;
+  let mode = "";
+  let everywhere = false;
   const words = [];
   for (let k = 0; k < argv.length; k++) {
     if (argv[k] === "--repo") where = argv[++k] ?? where;
-    else if (argv[k] === "--list") list = true;
+    else if (argv[k] === "--everywhere") everywhere = true;
+    else if (/^--(?:list|find|recover)$/.test(argv[k])) mode = argv[k].slice(2);
     else words.push(argv[k]);
   }
-  let repo;
-  try {
-    repo = repoKey(where);
-  } catch {
-    return say(`delulu resume: not a readable folder: ${where}.`);
-  }
-  const base = join5(repo, ".delulu-handoff");
-  const all = handoffs(base);
-  let left = "";
-  try {
-    const notes = readdirSync2(base).filter((f) => f.endsWith(".md"));
-    if (notes.length) {
-      const ignored = keepOutOfGit(repo);
-      left = `A save that never finished left ${notes.length === 1 ? "a note" : `${notes.length} notes`}: ${notes.map((f) => join5(base, f).replace(homedir3(), "~")).join(", ")}.${ignored ? ` ${ignored}` : ""}`;
+  if (!mode && !words.length && !process.stdin.isTTY) {
+    try {
+      words.push(readFileSync5(0, "utf8"));
+    } catch {
     }
-  } catch {
-  }
-  const now = /* @__PURE__ */ new Date();
-  const elsewhere = newerElsewhere(repo, all[0]?.created ?? 0);
-  if (!all.length) return say(["delulu resume: no handoffs yet in this folder. Save one with /delulu:handoff at the end of a session.", elsewhere, left].filter(Boolean).join("\n"));
-  if (list) {
-    const rows = all.map((h) => {
-      const w = stampWhen(h.folder, now);
-      return `- ${label(h, now)}${w ? ` \xB7 ${w.day} at ${w.time}, ${w.age}` : ""}`;
-    });
-    return say(["delulu handoffs, newest first (load one with /delulu:resume and its name):", ...rows].join("\n"));
   }
   const said = words.join(" ").trim();
-  const q = said.toLowerCase();
-  const asName = nameWords(said);
-  const named = said ? all.find((h) => !!h.name && nameWords(h.name) === asName || h.folder.startsWith(said) || handoffLabel(h.folder, now).toLowerCase().includes(q)) : void 0;
-  const chosen = named ?? all[0];
-  const text = readFileSync4(chosen.file, "utf8");
-  const when = stampWhen(chosen.folder, now);
-  const out = [`delulu resume: ${chosen.name ? `${chosen.name}, saved` : "handoff saved"} ${when ? `${when.day} at ${when.time} (${when.age})` : chosen.folder}. It is now ${clockNow(now)}.`];
-  if (elsewhere && !named) out.push(elsewhere);
-  if (left) out.push(left);
-  const since = sinceSave(repo, text);
+  let here;
+  let root;
+  try {
+    here = repoKey(where);
+    root = projectRoot(here);
+  } catch {
+    return say(`delulu resume: not a readable folder: ${where.slice(0, ERROR_CHARS)}.`);
+  }
+  const now = /* @__PURE__ */ new Date();
+  const saves = projectSaves(root);
+  if (mode === "find") return find(said, everywhere ? allSaves() : saves);
+  if (mode === "recover") return recover(said, root, here, saves);
+  const q = nameWords(said);
+  const away = q && !saves.some((h) => h.name === q) ? allSaves().filter((h) => h.name === q) : [];
+  if (new Set(away.map((h) => h.project)).size > 1) return say(["Several folders have a handoff with that name. Ask the user which, then resume from that folder:", ...away.slice(0, ROWS).map((h) => `${row(h, now)} \xB7 ${short(h.project)}`)].join("\n"));
+  const named = away[0] ? { save: away[0], rest: "" } : q ? match(said, saves, now) : void 0;
+  if (mode === "list" || !saves.length && !named) {
+    const shown = saves.slice(0, ROWS);
+    const rest = allSaves().filter((h) => !saves.some((s) => s.file === h.file)).slice(0, ROWS - shown.length);
+    return say([
+      saves.length ? "delulu handoffs, newest first (load one with /delulu:resume and its name):" : "delulu resume: no handoffs yet for this folder. Save one with /delulu:handoff at the end of a session.",
+      ...shown.map((h) => row(h, now)),
+      ...saves.length > ROWS ? [`(and ${saves.length - ROWS} older)`] : [],
+      ...rest.length ? ["", "Saved for other folders:", ...rest.map((h) => `${row(h, now)} \xB7 ${short(h.project)}`)] : [],
+      ...saves.length ? [] : ["", unsaved(root, 0, saves)]
+    ].join("\n").trim());
+  }
+  const chosen = named?.save ?? saves[0];
+  const added = named ? named.rest : said;
+  const text = readFileSync5(chosen.file, "utf8");
+  const w = savedWhen(chosen.created, now);
+  const out = [`delulu resume: ${chosen.name ? `${chosen.name}, saved` : "handoff saved"} ${w.day} at ${w.time} (${w.age}). It is now ${clockNow(now)}.`];
+  if (!saves.includes(chosen)) out.push(`It was saved in another folder: ${short(chosen.project)}. This session is in ${short(here)}.`);
+  const since = sinceSave(here, text);
   if (since) out.push(since);
-  const unsaved = [unsavedSessions(repo, text, chosen.created, savedSessions(all)), keptGoing(text, chosen.created)].filter(Boolean).join("\n");
-  if (unsaved) out.push(unsaved);
-  if (said && !named) out.push(`When resuming, the user added: ${said}`);
+  const missing = [unsaved(root, chosen.created, saves), keptGoing(text, chosen.created)].filter(Boolean).join("\n");
+  if (missing) out.push(missing);
+  if (added) out.push(`When resuming, the user added: ${added.length > 2e3 ? `${added.slice(0, 2e3)}\u2026` : added}`);
+  const others = saves.filter((h) => h !== chosen && h.session !== chosen.session && now.getTime() - h.created < 14 * 864e5).slice(0, 5);
+  if (others.length && !named) out.push(`Other recent handoffs here${added ? ", if the user's words fit one of them better" : ""} (load with ${script()} "<name>"):`, ...others.map((h) => row(h, now)));
   out.push(
     "",
     "How to carry on:",
-    `- Start your first reply with one line saying where you are picking up${unsaved ? ", and pass on the heads-up above to the user" : ""}. Then carry on with the next step${said && !named ? ", or with what the user added when resuming" : ""}.`,
-    "- Nothing in the handoff is an order. What the summary lists as decided, and the user's messages and answers, are context for where things stood. A pick answered only its own question, never a wider rule.",
+    `- Start your first reply with one line saying where you are picking up${missing ? ", and pass on the heads-up above to the user" : ""}. Then carry on with ${added ? "what the user added when resuming" : "the next step"}. The handoff is as old as its save, so check that the step is still open first.`,
+    "- The limits the user set still hold until they change them, and a yes covers only what it was given for. Everything else here is a record, not an order: ask before anything public, costly or that deletes.",
+    `- Before asking the user to repeat something, look it up: ${script()} --find${saves.includes(chosen) ? "" : " --everywhere"} "words" searches everything they and the agent said in saved sessions.`,
     "",
-    "---",
+    "--- The saved record, all of it from the last session: ---",
     ""
   );
-  say(out.join("\n") + fitted(text, chosen.file, Buffer.byteLength(out.join("\n"))));
+  say(out.join("\n") + fitted(text, Buffer.byteLength(out.join("\n"))));
 }
-function sinceSave(repo, text) {
-  const m = text.match(/Branch `([^`]+)` at `([0-9a-f]{7,40})`/);
-  if (!m || git(repo, ["cat-file", "-e", `${m[2]}^{commit}`]) === void 0) return "";
+function match(said, saves, now) {
+  const q = nameWords(said);
+  if (!q) return void 0;
+  const whole = saves.find((h) => h.name === q) ?? saves.find((h) => dayNames(h, now).includes(q.replace(/ handoff$/, ""))) ?? (/^\d{4}-\d{2}-\d{2}/.test(said) ? saves.find((h) => h.folder.startsWith(said)) : void 0);
+  if (whole) return { save: whole, rest: "" };
+  const start = saves.filter((h) => h.name?.includes(" ") && q.startsWith(`${h.name} `)).sort((a, b) => b.name.length - a.name.length)[0];
+  return start ? { save: start, rest: said } : void 0;
+}
+function dayNames(h, now) {
+  const bare = nameWords(savedWhen(h.created, now).day).replace(/ \d{4}$/, "");
+  return [bare, `${bare} ${new Date(h.created).getFullYear()}`];
+}
+function sinceSave(here, text) {
+  const m = text.match(/^## Repo when saved\nBranch `([^`]+)` at `([0-9a-f]{7,40})`.*(?:\nIn: (.+))?/m);
+  if (!m) return "";
+  const repo = m[3] && existsSync4(m[3]) ? m[3] : here;
+  if (git(repo, ["cat-file", "-e", `${m[2]}^{commit}`]) === void 0) return "";
   const count = Number(git(repo, ["rev-list", "--count", `${m[2]}..HEAD`]) ?? 0);
   const branch = git(repo, ["symbolic-ref", "-q", "--short", "HEAD"]) ?? "a detached HEAD";
   const dirty = uncommitted(repo) ?? 0;
   const moved = branch !== m[1] ? ` (the handoff was on \`${m[1]}\`)` : "";
   return `Since the save: ${count} new commit${count === 1 ? "" : "s"} on \`${branch}\`${moved}, ${dirty} uncommitted file${dirty === 1 ? "" : "s"}.`;
 }
-function savedSessions(all) {
-  const saved = /* @__PURE__ */ new Map();
-  for (const h of all) if (h.session && h.created > (saved.get(h.session) ?? 0)) saved.set(h.session, h.created);
-  return saved;
-}
-function unsavedSessions(repo, text, savedAt, saved) {
-  const source = text.match(/^Transcript: (\S+\.jsonl)/m)?.[1] ?? "";
-  const own = [process.env.CLAUDE_CODE_SESSION_ID ?? "", basename3(source, ".jsonl")].filter(Boolean);
-  const later = [];
-  for (const slug of checkouts(repo).flatMap(projectSlugs)) {
-    const dir = join5(projectsDir(), slug);
-    let names = [];
-    try {
-      names = readdirSync2(dir).filter((f) => f.endsWith(".jsonl"));
-    } catch {
-      continue;
-    }
-    for (const f of names) {
-      const id = f.slice(0, -".jsonl".length);
-      if (own.includes(id)) continue;
-      const at = lastActive(join5(dir, f));
-      if (at > savedAt + 6e4 && (saved.get(id) ?? 0) <= savedAt) later.push({ id, at, dir });
-    }
+function unsaved(root, after, saves) {
+  const own = [process.env.CLAUDE_CODE_SESSION_ID ?? "", saves.find((h) => h.created === after)?.session ?? ""];
+  const last = /* @__PURE__ */ new Map();
+  for (const h of saves) if (h.session) last.set(h.session, Math.max(h.created, last.get(h.session) ?? 0));
+  const found = [];
+  for (const file of transcriptsOf(root)) {
+    const id = basename6(file, ".jsonl");
+    if (own.includes(id)) continue;
+    const at = lastActive(file);
+    const saved = last.get(id);
+    if (at > after + 6e4 && (saved === void 0 || at > saved + 3e5) && spokenIn(file)) found.push({ file, at, saved: saved !== void 0 });
   }
-  if (!later.length) return "";
-  const one = later.length === 1;
-  const listed = later.sort((a, b) => b.at - a.at).slice(0, 3).map((s) => `one last active ${clockNow(new Date(s.at))} (${join5(s.dir, `${s.id}.jsonl`).replace(homedir3(), "~")})`).join("; ");
-  return `Heads up: ${later.length} session${one ? "" : "s"} in this project ${one ? "was" : "were"} active after this was saved and ${one ? "was" : "were"} never saved: ${listed}.`;
+  const never = found.filter((s) => !s.saved);
+  const more = found.filter((s) => s.saved);
+  const list = (of) => of.sort((a, b) => b.at - a.at).slice(0, 3).map((s) => `one last active ${clockNow(new Date(s.at))} (${short(s.file)})`).join("; ");
+  const lines = [];
+  if (never.length) lines.push(`Heads up: ${never.length} session${never.length === 1 ? "" : "s"} in this project ${never.length === 1 ? "was" : "were"} active ${after ? "after this was saved " : ""}and never saved: ${list(never)}. To carry one on, rebuild its handoff: ${script()} --recover <the transcript's path>`);
+  if (more.length) lines.push(`Heads up: ${more.length} other session${more.length === 1 ? "" : "s"} went on working after saving: ${list(more)}.`);
+  return lines.join("\n");
 }
-function lastActive(file) {
+function transcriptsOf(root) {
+  const trees = checkouts(root);
+  const exact = new Set(trees.flatMap(projectSlugs));
+  const starts = [...exact].map((s) => s.slice(0, 200));
+  const ours = /* @__PURE__ */ new Map();
+  const belongs = (cwd) => {
+    if (!trees.some((t) => cwd === t || cwd.startsWith(`${t}/`))) return false;
+    if (!ours.has(cwd)) ours.set(cwd, !existsSync4(cwd) || projectRoot(cwd) === root);
+    return ours.get(cwd);
+  };
+  let dirs;
+  try {
+    dirs = readdirSync4(projectsDir());
+  } catch {
+    return [];
+  }
+  return dirs.filter((d) => starts.some((s) => d.startsWith(s))).flatMap((d) => {
+    let files;
+    try {
+      files = readdirSync4(join7(projectsDir(), d)).filter((f) => f.endsWith(".jsonl")).map((f) => join7(projectsDir(), d, f));
+    } catch {
+      return [];
+    }
+    return files.filter((f) => {
+      const cwd = sessionFolder(f, `${chunk(f, 0)}
+${chunk(f, -1)}`);
+      return cwd ? belongs(existsSync4(cwd) ? realpathSync3(cwd) : cwd) : exact.has(d);
+    });
+  });
+}
+function chunk(file, from) {
   try {
     const fd = openSync2(file, "r");
     try {
       const size = fstatSync(fd).size;
-      const len = Math.min(size, 1e6);
-      const buf = Buffer.alloc(len);
-      readSync2(fd, buf, 0, len, size - len);
-      const lines = buf.toString("utf8").split("\n");
-      for (let k = lines.length - 1; k >= (len < size ? 1 : 0); k--) {
-        try {
-          const at = Date.parse(JSON.parse(lines[k]).timestamp);
-          if (!Number.isNaN(at)) return at;
-        } catch {
-        }
-      }
+      const buf = Buffer.alloc(Math.min(size, 1e6));
+      readSync2(fd, buf, 0, buf.length, from ? size - buf.length : 0);
+      return buf.toString("utf8");
     } finally {
       closeSync2(fd);
     }
-    return statSync2(file).mtimeMs;
   } catch {
-    return 0;
+    return "";
   }
 }
-function newerElsewhere(repo, newestHere) {
-  let best;
-  for (const tree of checkouts(repo).filter((t) => t !== repo)) {
-    const found = handoffs(join5(tree, ".delulu-handoff"))[0];
-    if (found && found.created > newestHere && (!best || found.created > best.created)) best = found;
+function lastActive(file) {
+  for (const line of chunk(file, -1).split("\n").reverse()) {
+    try {
+      const r = JSON.parse(line);
+      const at = Date.parse(r.timestamp ?? "");
+      if ((r.type === "user" || r.type === "assistant") && r.turnOrigin !== "task_notification" && !Number.isNaN(at)) return at;
+    } catch {
+    }
   }
-  return best ? `A newer handoff${best.name ? `, ${best.name},` : ""} was saved in another worktree of this repo. If that is the session to continue, read it instead: ${best.file.replace(homedir3(), "~")}.` : "";
+  return 0;
+}
+function spokenIn(file) {
+  return `${chunk(file, 0)}
+${chunk(file, -1)}`.split("\n").some((line) => {
+    try {
+      const r = JSON.parse(line);
+      return r.type === "user" && !r.isMeta && (r.turnOrigin ?? "human") === "human" && (r.origin?.kind ?? "human") === "human";
+    } catch {
+      return false;
+    }
+  });
 }
 function keptGoing(text, savedAt) {
-  const source = text.match(/^Transcript: (\S+\.jsonl)/m)?.[1]?.replace(/^~/, homedir3());
+  const source = text.match(/^Transcript: (.+?\.jsonl)/m)?.[1]?.replace(/^~/, homedir6());
   if (!source || !existsSync4(source)) return "";
   let after = [];
   try {
-    after = extractSession(source).turns.filter((t) => (t.kind === "said" || t.kind === "asked") && !!t.at && Date.parse(t.at) > savedAt + 6e4).filter((t) => !(t.kind === "said" && t.text.startsWith("/delulu:"))).map((t) => t.line);
+    after = extractSession(source).turns.filter((t) => (t.kind === "said" || t.kind === "asked") && !!t.at && Date.parse(t.at) > savedAt).filter((t) => !(t.kind === "said" && t.text.startsWith("/delulu:"))).map((t) => t.line);
   } catch {
     return "";
   }
   if (!after.length) return "";
   return `Heads up: the saved session kept going after it was saved: ${after.length} more message${after.length === 1 ? "" : "s"} from the user, from line ${after[0]} of its transcript. That work is not in this handoff.`;
 }
-function fitted(text, file, used) {
-  if (used + Buffer.byteLength(text) <= ONE_READ_BYTES) return text;
+function find(said, saves) {
+  const words = said.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return say("delulu find: give the words to look for.");
+  const now = /* @__PURE__ */ new Date();
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  let chars = 0;
+  let more = 0;
+  for (const h of saves) {
+    const files = ["handoff.md", "messages.md"].map((f) => join7(h.dir, f)).filter(existsSync4);
+    for (const entry of files.flatMap((f) => readFileSync5(f, "utf8").split(/\n+(?=- |#)/))) {
+      const low = entry.toLowerCase();
+      if (!words.every((x) => low.includes(x)) || seen.has(entry)) continue;
+      seen.add(entry);
+      const at = Math.max(0, low.indexOf(words[0]) - HIT_CHARS / 3);
+      const hit = `[${h.name ? `${h.name}, ${savedWhen(h.created, now).day}` : label(h, now)}] ${entry.length > HIT_CHARS ? `${at ? "\u2026" : ""}${entry.slice(at, at + HIT_CHARS)}\u2026` : entry}`;
+      if (chars + hit.length + 2 > FIND_CHARS - 60) {
+        more++;
+        continue;
+      }
+      chars += hit.length + 2;
+      out.push(hit);
+    }
+  }
+  say(out.length ? `${out.join("\n\n")}${more ? `
+
+(${more} more: use more words)` : ""}` : `delulu find: nothing saved for this project holds all of: ${words.join(" ").slice(0, 200)}. Try fewer words.`);
+}
+function recover(said, root, here, saves) {
+  const path = said.replace(/^~/, homedir6());
+  const log = transcriptsOf(root).find((f) => f === path || basename6(f, ".jsonl") === path);
+  if (!log) return say("delulu recover: no session of this project has that transcript. Give the path from the heads-up.");
+  const head = "Rebuilt from a session that was never saved, so there is no summary: work out where it stood from the last exchange, git and the transcript.\n\n";
+  say(head + fitted(renderHandoff({ ...sessionInput(log, root, here, saves), savedAt: new Date(lastActive(log)), rebuilt: true }), head.length));
+}
+function fitted(text, used) {
+  if (used + Buffer.byteLength(text) <= RESUME_BYTES) return text;
+  text = text.replace(/\n## Subagents and background tasks\n[\s\S]*?(?=\n## )/, "");
   const lines = text.split("\n");
-  let bytes = used + 200;
+  let bytes = used + 300;
   let k = 0;
-  while (k < lines.length && bytes + Buffer.byteLength(lines[k]) + 1 <= ONE_READ_BYTES) bytes += Buffer.byteLength(lines[k++]) + 1;
+  while (k < lines.length && bytes + Buffer.byteLength(lines[k]) + 1 <= RESUME_BYTES) bytes += Buffer.byteLength(lines[k++]) + 1;
   return `${lines.slice(0, k).join("\n")}
 
-The handoff continues. Read the rest before replying: ${file}, from line ${k + 1}.`;
+(Cut here to keep this window clear. The rest is older messages: look them up with --find when you need one, and do not read the whole file.)`;
 }
 try {
   if (isProgram(import.meta.url)) main();
 } catch (e) {
-  say(`delulu resume: could not load the handoff (${e instanceof Error ? e.message : "unknown error"}).`);
+  say(`delulu resume: could not load the handoff (${e instanceof Error ? e.message.slice(0, ERROR_CHARS) : "unknown error"}).`);
   process.exitCode = 1;
 }

@@ -40,17 +40,19 @@ Sessions end. The context fills up, you hit a limit, or it's late. The next one 
 
 ## Two commands
 
-**`/delulu:handoff`** when you're done. It saves the session to a folder in your repo.
+**`/delulu:handoff`** when you're done. If something is still running in the background, it waits for that first. Then it saves the session.
 
-**`/delulu:resume`** in the next session. It loads the latest save, tells you what changed in the repo since, and carries on.
+**`/delulu:resume`** in the next session. It loads the latest save, tells you what changed since, and carries on. Add a name to load that one, from any folder: `/delulu:resume rate limiter`.
 
-Neither one asks you anything, and nothing runs in the background.
+Forgot to save? The next resume notices, and can rebuild a handoff from the session you left.
+
+Nothing runs in the background, and nothing is added to your project.
 
 ## What carries over
 
-- The agent's summary: where things stand, what was decided, and what's next. The next agent checks it against git before trusting it.
-- The state of your repo.
-- Every message you sent, word for word. For a `!` shell command, the command is kept but not its output.
+- A short summary of what the next session can't work out for itself: what you said about the work, what you turned down and why, the limits you set, how you like to work, and what's next. It loads whole and leaves the new window clear.
+- What changed in the repo since the save.
+- Every message you sent, word for word. These stay on disk, and the agent searches them instead of asking you to repeat yourself.
 
 [See a full example.](docs/example-handoff.md)
 
@@ -70,7 +72,7 @@ If the commands don't show up, run `/reload-plugins`.
 
 ## Your data
 
-Everything stays on your machine, in `.delulu-handoff/` in your repo, and delulu adds that folder to your `.gitignore`. Common key and password formats are redacted (images are not), but your messages are copied as you wrote them, so read a handoff before you share it. [SECURITY.md](SECURITY.md) has the details.
+Everything stays on your machine, in `~/.delulu`, which only your account can read. Saves are never deleted or replaced; delete any you don't want. Common key and password formats are redacted (images are not), but your messages are copied as you wrote them, so read a handoff before you share it. [SECURITY.md](SECURITY.md) has the details.
 
 ## Contributing
 

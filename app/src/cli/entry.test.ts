@@ -19,7 +19,7 @@ beforeAll(async () => {
 });
 afterAll(() => rmSync(OUT, { recursive: true, force: true }));
 
-const CLEAN_ENV = (() => { const e = { ...process.env }; delete e.CLAUDE_CODE_SESSION_ID; return e; })();
+const CLEAN_ENV = (() => { const e = { ...process.env }; delete e.CLAUDE_CODE_SESSION_ID; return { ...e, DELULU_HOME: join(OUT, 'store') }; })();
 let repo: string | null = null;
 afterEach(() => { if (repo) { rmSync(repo, { recursive: true, force: true }); repo = null; } });
 
@@ -44,7 +44,7 @@ describe('entry: importing a command never runs it', () => {
     // `node -e` leaves process.argv[1] undefined.
     execFileSync('node', ['-e', `import(${JSON.stringify(pathToFileURL(HANDOFF).href)}).catch(() => {})`],
       { cwd: repo, env: CLEAN_ENV, encoding: 'utf8' });
-    expect(existsSync(join(repo, '.delulu-handoff'))).toBe(false);
+    expect(existsSync(join(OUT, 'store'))).toBe(false);
   });
 
   it('prints and writes nothing when resume.mjs is imported', () => {
@@ -52,7 +52,7 @@ describe('entry: importing a command never runs it', () => {
     const out = execFileSync('node', ['-e', `import(${JSON.stringify(pathToFileURL(RESUME).href)}).catch(() => {})`],
       { cwd: repo, env: CLEAN_ENV, encoding: 'utf8' });
     expect(out).toBe('');
-    expect(existsSync(join(repo, '.delulu-handoff'))).toBe(false);
+    expect(existsSync(join(OUT, 'store'))).toBe(false);
   });
 
   it('still runs when invoked as a program', () => {
@@ -60,6 +60,6 @@ describe('entry: importing a command never runs it', () => {
     const log = join(OUT, 'session.jsonl');
     writeFileSync(log, '{"type":"user","message":{"role":"user","content":"fix the footer"}}\n');
     execFileSync('node', [HANDOFF, '--repo', repo, '--log', log], { env: CLEAN_ENV, encoding: 'utf8' });
-    expect(readdirSync(join(repo, '.delulu-handoff'))).toHaveLength(1);
+    expect(readdirSync(join(OUT, 'store'))).toHaveLength(1);
   });
 });

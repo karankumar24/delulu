@@ -3,7 +3,7 @@
 Claude Code plugin: `/delulu:handoff` saves one session, `/delulu:resume` loads it in a fresh one. README says what it is; this file holds what the README and CONTRIBUTING do not.
 
 ## Layout
-- `app/src/cli/save.ts` is the handoff script, `app/src/cli/load.ts` the resume script, `app/src/transcript/` reads transcripts and git. Tests sit beside the code.
+- `app/src/cli/save.ts` is the handoff script, `app/src/cli/load.ts` the resume script, `store.ts` where saves live and their order, `session.ts` what code reads about a session, `write.ts` the two files of a save, `app/src/transcript/` reads transcripts and git. Tests sit beside the code.
 - `plugin/` is the only folder users install. `plugin/hook/handoff.mjs` and `resume.mjs` are generated from `app/src`: rebuild, never hand-edit.
 - `plugin/commands/*.md` are the two slash-command prompts.
 
@@ -19,5 +19,11 @@ Claude Code plugin: `/delulu:handoff` saves one session, `/delulu:resume` loads 
 The `delulu` marketplace is the directory of your local clone of this repo. After committing: `claude plugin marketplace update delulu`, then `claude plugin update delulu@delulu`, then restart. `npm run dev` only copies files; it does not record a new version.
 
 ## Constraints
-- A handoff covers only the session it saves; nothing is copied from older handoffs. The newest 15 are kept.
+- A handoff covers only the session it saves; nothing is copied from older handoffs.
+- A save is never deleted or replaced by delulu, and lives in `~/.delulu`, never in the project. `.delulu-handoff/` is read only, for saves made before 2027.
+- delulu exists to keep the new window clear: every command's output has a ceiling in `limits.ts`, with a test. What does not fit is searched with `--find`, never read whole.
+- The save refuses while background work is unfinished. An instruction alone did not stop agents saving early.
+- `messages.md` keeps the user's words in full because Claude Code's own transcript can disappear.
+- The command prompt says little on purpose. In a blind exam on ten real sessions (January 2027) a page of rules and almost no rules both lost to a few sentences naming only what Claude drops: verdicts, refusals and their reach, limits. Change it only against such an exam.
+- Claude Code's transcript format is internal. Only known record types count as turns; run `npm run corpus` after a Claude Code update.
 - Commits use the repo-local identity `Karan Kumar <136443459+karankumar24@users.noreply.github.com>`. No Claude co-author trailer.

@@ -75,6 +75,12 @@ describe('resolveLog: the session id before any guess', () => {
     expect(resolveLog('/repo', '/repo')).toBe(mine);
   });
 
+  it('never takes another session for one whose transcript is missing', () => {
+    write('-repo', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.jsonl');
+    process.env.CLAUDE_CODE_SESSION_ID = '99999999-9999-9999-9999-999999999999';
+    expect(resolveLog('/repo', '/repo')).toBeNull();
+  });
+
   it('falls back to the newest transcript when no session id is exported', () => {
     const only = write('-repo', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.jsonl');
     expect(resolveLog('/repo', '/repo')).toBe(only);

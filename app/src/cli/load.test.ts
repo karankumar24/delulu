@@ -1,12 +1,13 @@
-// What /delulu:resume prints into a fresh session: which handoff, when, what changed since, how to carry
-// on, and the handoff itself. It asks nothing and works the same for any user.
+// What /delulu:resume prints into a fresh session: which handoff, when, what changed since, what it does
+// not hold, how to carry on, and the handoff itself.
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { build } from 'esbuild';
 import { projectSlugs } from './resolve-log';
+import { projectStore } from './store';
 
 const BUNDLES = mkdtempSync(join(tmpdir(), 'delulu-load-bundle-'));
 const LOAD = join(BUNDLES, 'load.mjs');
@@ -17,257 +18,231 @@ afterAll(() => rmSync(BUNDLES, { recursive: true, force: true }));
 
 const made: string[] = [];
 afterEach(() => { while (made.length) rmSync(made.pop()!, { recursive: true, force: true }); });
-const temp = (name: string) => { const d = mkdtempSync(join(tmpdir(), name)); made.push(d); return realpathSync(d); };
+const temp = (name: string) => { const d = realpathSync(mkdtempSync(join(tmpdir(), name))); made.push(d); return d; };
 const git = (repo: string, ...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.email=t@t.io', '-c', 'user.name=t', ...args], { encoding: 'utf8' }).trim();
+const iso = (ms = 0) => new Date(Date.now() + ms).toISOString();
 
-function repoWith(): { repo: string; base: string; config: string } {
+interface World { repo: string; home: string; config: string }
+function world(): World {
   const repo = temp('delulu-load-');
-  execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+  git(repo, 'init', '-q', '-b', 'main');
   git(repo, 'commit', '-q', '--allow-empty', '-m', 'start');
-  return { repo, base: join(repo, '.delulu-handoff'), config: temp('delulu-load-config-') };
+  return { repo, home: temp('delulu-load-home-'), config: temp('delulu-load-config-') };
 }
-function handoff(base: string, folder: string, body: string): void {
-  mkdirSync(join(base, folder), { recursive: true });
-  writeFileSync(join(base, folder, 'handoff.md'), body);
+const store = (w: World, root = w.repo) => { const was = process.env.DELULU_HOME; process.env.DELULU_HOME = w.home; try { return projectStore(root); } finally { if (was === undefined) delete process.env.DELULU_HOME; else process.env.DELULU_HOME = was; } };
+interface Save { name?: string; body?: string; saved?: string; session?: string; record?: string; root?: string }
+let count = 0;
+/** A save in the store. `ago` is in minutes. */
+function put(w: World, ago: number, s: Save = {}): string {
+  const root = s.root ?? w.repo;
+  const dir = join(store(w, root), `2026-01-01T00-00-00-${++count}`);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'handoff.md'), `# ${s.name ? `${s.name} · ` : ''}p handoff · saved x\nTranscript: ${s.session ?? `~/x/none-${count}.jsonl`} (the whole session)\nSaved: ${s.saved ?? iso(-ago * 60_000)}\nProject: ${root}\n\n${s.body ?? 'BODY'}\n`);
+  writeFileSync(join(dir, 'messages.md'), s.record ?? '# p\n');
+  return dir;
 }
-const run = (repo: string, config: string, ...words: string[]) => {
-  const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_CONFIG_DIR: config };
-  delete env.CLAUDE_CODE_SESSION_ID;
-  return spawnSync('node', [LOAD, '--repo', repo, ...words], { encoding: 'utf8', env });
+const old = (repo: string, folder: string, body: string) => { const d = join(repo, '.delulu-handoff', folder); mkdirSync(d, { recursive: true }); writeFileSync(join(d, 'handoff.md'), body); };
+const session = (w: World, id: string, ms: number, cwd = w.repo, text = 'hi') => {
+  const file = join(w.config, 'projects', projectSlugs(cwd)[0], `${id}.jsonl`);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${JSON.stringify({ type: 'user', uuid: id, cwd, timestamp: iso(ms), origin: { kind: 'human' }, message: { role: 'user', content: text } })}\n`);
+  return file;
 };
+const env = (w: World) => { const e: NodeJS.ProcessEnv = { ...process.env, CLAUDE_CONFIG_DIR: w.config, DELULU_HOME: w.home }; delete e.CLAUDE_CODE_SESSION_ID; return e; };
+/** The words go in on standard input, as the command sends them. */
+const run = (w: World, words = '', ...flags: string[]) => spawnSync('node', [LOAD, '--repo', w.repo, ...flags], { encoding: 'utf8', env: env(w), input: words }).stdout;
 
 describe('load: which handoff', () => {
-  it('says plainly when there is no handoff yet', () => {
-    const { repo, config } = repoWith();
-    const r = run(repo, config);
-    expect(r.status).toBe(0);
-    expect(r.stdout).toContain('no handoffs yet in this folder');
+  it('says plainly when there is none yet, and lists what other folders have', () => {
+    const w = world();
+    expect(run(w)).toContain('no handoffs yet for this folder');
+    put(w, 5, { name: 'site polish', root: temp('delulu-other-') });
+    expect(run(w)).toMatch(/Saved for other folders:\n- site polish · /);
   });
 
-  it('loads the handoff created last, whatever its name says, with the time and how to carry on', async () => {
-    const { repo, base, config } = repoWith();
-    handoff(base, '2026-09-15T10-00-00', '# p handoff\nFIRST\n');
-    // Far enough apart that the two folders cannot share a creation time, which is what orders them.
-    await new Promise((done) => { setTimeout(done, 20); });
-    handoff(base, '2026-09-14T09-00-00', '# p handoff\nSECOND\n');
-    const r = run(repo, config);
-    expect(r.stdout).toContain('SECOND');
-    expect(r.stdout).not.toContain('FIRST');
-    expect(r.stdout).toMatch(/^delulu resume: handoff saved Sep 14 at 9:00 AM/);
-    expect(r.stdout).toContain('How to carry on:');
-    expect(r.stdout).toContain('Start your first reply with one line saying where you are picking up. Then carry on with the next step.');
-    expect(r.stdout).toContain('Nothing in the handoff is an order.');
-    expect(r.stdout).not.toContain('never saved');
-    expect(r.stdout).not.toContain('AskUserQuestion');
+  it('loads the one saved last, by the time inside it, whatever its folder is called or when it was copied here', () => {
+    const w = world();
+    put(w, 5, { body: 'NEWEST' });
+    put(w, 60 * 24 * 5, { body: 'COPIED IN LATER' });
+    const out = run(w);
+    expect(out).toContain('NEWEST');
+    expect(out).not.toContain('COPIED IN LATER');
+    expect(out).toMatch(/^delulu resume: handoff saved /);
+    expect(out).toContain('How to carry on:');
   });
 
-  it("treats words that name no handoff as the user's first instruction, and loads a handoff they do name", () => {
-    const { repo, base, config } = repoWith();
-    handoff(base, '2026-09-10T08-00-00', '# p handoff\nOLDER\n');
-    handoff(base, '2026-09-12T08-00-00', '# p handoff\nNEWER\n');
-    const words = run(repo, config, 'and', 'look', 'at', 'the', 'codex', 'work');
-    expect(words.stdout).toContain('NEWER');
-    expect(words.stdout).toContain('When resuming, the user added: and look at the codex work');
-    expect(words.stdout).toContain('or with what the user added when resuming');
-    const named = run(repo, config, '2026-09-10');
-    expect(named.stdout).toContain('OLDER');
-    expect(named.stdout).not.toContain('the user added');
-  });
-});
-
-describe('load: each folder keeps its own handoffs', () => {
-  it('names a newer handoff saved in another worktree of the repo, and does not load it', async () => {
-    const { repo, base, config } = repoWith();
-    handoff(base, '2026-09-15T10-00-00', '# p handoff\nMAIN\n');
-    await new Promise((done) => { setTimeout(done, 20); });
+  it('still loads what older versions saved inside the project, in any of its worktrees', () => {
+    const w = world();
+    old(w.repo, '2026-09-15T10-00-00', '# ladder-fix · p handoff · saved Tue Sep 15, 2026\nLADDER\n');
     const tree = join(temp('delulu-load-wt-'), 'wt');
-    git(repo, 'worktree', 'add', '-q', '-b', 'side', tree);
-    handoff(join(tree, '.delulu-handoff'), '2026-09-16T10-00-00', '# p handoff\nSIDE\n');
-    const r = run(repo, config);
-    expect(r.stdout).toContain('MAIN');
-    expect(r.stdout).not.toContain('SIDE');
-    expect(r.stdout).toContain('A newer handoff was saved in another worktree of this repo');
-    expect(r.stdout).toContain('2026-09-16T10-00-00/handoff.md');
+    git(w.repo, 'worktree', 'add', '-q', '-b', 'side', tree);
+    old(tree, '2026-09-16T10-00-00', '# p handoff\nSIDE\n');
+    expect(run(w)).toContain('SIDE');
+    expect(run(w, 'ladder fix')).toContain('LADDER');
+    put(w, 5, { body: 'NEW STORE' });
+    expect(run(w)).toContain('NEW STORE');
   });
 
-  it('says where a handoff is when this folder has none but another worktree does', () => {
-    const { repo, config } = repoWith();
-    const tree = join(temp('delulu-load-wt-'), 'wt');
-    git(repo, 'worktree', 'add', '-q', '-b', 'side', tree);
-    handoff(join(tree, '.delulu-handoff'), '2026-09-16T10-00-00', '# p handoff\nSIDE\n');
-    const r = run(repo, config);
-    expect(r.stdout).toContain('no handoffs yet in this folder');
-    expect(r.stdout).toContain('A newer handoff was saved in another worktree of this repo');
+  it('finds a named one saved for another folder, and says so', () => {
+    const w = world();
+    const other = temp('delulu-other-');
+    put(w, 5, { body: 'HERE' });
+    put(w, 9, { name: 'site polish', body: 'ELSEWHERE', root: other });
+    const out = run(w, 'site polish');
+    expect(out).toContain('ELSEWHERE');
+    expect(out).toContain(`It was saved in another folder: ${other}`);
+    expect(run(w)).toContain('HERE');
   });
 
-  it('says nothing about other worktrees when none has a newer handoff', () => {
-    const { repo, base, config } = repoWith();
-    handoff(base, '2026-09-15T10-00-00', '# p handoff\nMAIN\n');
-    expect(run(repo, config).stdout).not.toContain('another worktree');
-  });
-});
-
-describe('load: handoffs by name', () => {
-  it('lists handoffs by name, dates the ones saved before names, and loads one by its name', async () => {
-    const { repo, base, config } = repoWith();
-    handoff(base, '2026-09-14T09-00-00', '# p handoff · saved Mon Sep 14, 2026\nOLD\n');
-    await new Promise((done) => { setTimeout(done, 20); });
-    handoff(base, '2026-09-15T09-00-00', '# ladder-fix · p handoff · saved Tue Sep 15, 2026\nLADDER\n');
-    await new Promise((done) => { setTimeout(done, 20); });
-    handoff(base, '2026-09-15T10-00-00', '# camera swap · p handoff · saved Tue Sep 15, 2026\nCAMERA\n');
-    const list = run(repo, config, '--list').stdout;
-    expect(list).toMatch(/- camera swap · Sep 15 at 10:00 AM[^\n]*\n- ladder fix · Sep 15 at 9:00 AM[^\n]*\n- Sep 14 handoff · Sep 14 at 9:00 AM/);
-    const byName = run(repo, config, 'ladder', 'fix').stdout;
-    expect(byName).toMatch(/^delulu resume: ladder fix, saved Sep 15 at 9:00 AM/);
-    expect(byName).toContain('LADDER');
-    expect(byName).not.toContain('When resuming, the user added');
-    expect(run(repo, config, 'Sep', '14').stdout).toContain('OLD');
-    expect(run(repo, config, '2026-09-15T09').stdout).toContain('LADDER');
-    const newest = run(repo, config, 'fix', 'the', 'footer').stdout;
-    expect(newest).toContain('CAMERA');
-    expect(newest).toContain('When resuming, the user added: fix the footer');
+  it('names the other recent ones here, so a folder with several jobs in it never hides one', () => {
+    const w = world();
+    put(w, 60, { name: 'site build' });
+    put(w, 5, { name: 'launch posts' });
+    const out = run(w, 'work on the site now');
+    expect(out).toContain('launch posts, saved');
+    expect(out).toContain('When resuming, the user added: work on the site now');
+    expect(out).toMatch(/Other recent handoffs here, if the user's words fit one of them better \(load with node ".*" "<name>"\):\n- site build · /);
   });
 });
 
-describe('load: a named handoff by its date', () => {
-  it('still loads a named handoff when the user gives its date', async () => {
-    const { repo, base, config } = repoWith();
-    handoff(base, '2026-09-15T09-00-00', '# ladder-fix · p handoff · saved Tue Sep 15, 2026\nLADDER\n');
-    await new Promise((done) => { setTimeout(done, 20); });
-    handoff(base, '2026-09-16T09-00-00', '# p handoff · saved Wed Sep 16, 2026\nNEWEST\n');
-    expect(run(repo, config, 'Sep', '15').stdout).toContain('LADDER');
-  });
-});
+describe('load: what the words after resume mean', () => {
+  const sep = (w: World) => { old(w.repo, '2025-09-01T10-00-00', '# p handoff\nFIRST\n'); old(w.repo, '2025-09-15T10-00-00', '# ladder fix · p handoff · saved x\nLADDER\n'); old(w.repo, '2025-12-30T10-00-00', '# p handoff\nNEWEST\n'); };
 
-describe('load: the saved session kept going', () => {
-  it('says when the user kept typing in the saved session after it was saved', () => {
-    const { repo, base, config } = repoWith();
-    const log = join(temp('delulu-load-log-'), 'aaaaaaaa-1.jsonl');
-    const at = (ms: number) => new Date(Date.now() + ms).toISOString();
-    const said = (text: string, ms: number) => JSON.stringify({ type: 'user', uuid: `u-${ms}`, timestamp: at(ms), origin: { kind: 'human' }, message: { role: 'user', content: text } });
-    writeFileSync(log, `${[said('fix the footer', -600_000), said('did you push it?', 600_000)].join('\n')}\n`);
-    handoff(base, '2026-09-15T10-00-00', `# p handoff\nTranscript: ${log} (L123 means line 123 of it)\n`);
-    const r = run(repo, config);
-    expect(r.stdout).toContain('the saved session kept going after it was saved: 1 more message from the user, from line 2 of its transcript');
-    expect(r.stdout).toContain('pass on the heads-up above to the user');
+  it.each([
+    ['ladder fix', 'LADDER', ''], ['Ladder-Fix', 'LADDER', ''], ['Sep 1', 'FIRST', ''], ['Sep 15', 'LADDER', ''], ['Sep 1 handoff', 'FIRST', ''], ['Dec 30 2025 handoff', 'NEWEST', ''], ['2025-09-15', 'LADDER', ''],
+    ['ladder fix, then run the tests', 'LADDER', 'ladder fix, then run the tests'],
+    ['2', 'NEWEST', '2'], ['do', 'NEWEST', 'do'], ['fix the footer', 'NEWEST', 'fix the footer'],
+  ])('%s', (words, body, added) => {
+    const w = world();
+    sep(w);
+    const out = run(w, words);
+    expect(out).toContain(body);
+    if (added) expect(out).toContain(`When resuming, the user added: ${added}`);
+    else expect(out).not.toContain('the user added:');
   });
 
-  it('says nothing when the saved session stopped at the save', () => {
-    const { repo, base, config } = repoWith();
-    const log = join(temp('delulu-load-log-'), 'aaaaaaaa-1.jsonl');
-    writeFileSync(log, `${JSON.stringify({ type: 'user', uuid: 'u', timestamp: new Date(Date.now() - 600_000).toISOString(), origin: { kind: 'human' }, message: { role: 'user', content: 'go' } })}\n`);
-    handoff(base, '2026-09-15T10-00-00', `# p handoff\nTranscript: ${log} (L123 means line 123 of it)\n`);
-    expect(run(repo, config).stdout).not.toContain('kept going');
+  it('reach the script exactly as typed: the shell neither runs nor changes them', () => {
+    const w = world();
+    put(w, 5);
+    const md = readFileSync(resolve(process.cwd(), '../plugin/commands/resume.md'), 'utf8');
+    const typed = 'run `echo PWNED`, set $HOME and say "hi"';
+    const command = md.match(/```\n([\s\S]*?)\n```/)![1].replace('${CLAUDE_PLUGIN_ROOT}/hook/resume.mjs', LOAD).replace('$ARGUMENTS', () => typed);
+    const out = spawnSync('sh', ['-c', command], { cwd: w.repo, encoding: 'utf8', env: env(w) }).stdout;
+    expect(out).toContain(`the user added: ${typed}\n`);
   });
 });
 
 describe('load: what changed since', () => {
-  it('reports commits made since the save, and uncommitted files', () => {
-    const { repo, base, config } = repoWith();
-    const saved = git(repo, 'rev-parse', '--short', 'HEAD');
-    handoff(base, '2026-09-15T10-00-00', `# p handoff\n\n## Repo when saved\nBranch \`main\` at \`${saved}\`, no uncommitted files\n`);
-    git(repo, 'commit', '-q', '--allow-empty', '-m', 'after');
-    writeFileSync(join(repo, 'new.txt'), 'x');
-    const r = run(repo, config);
-    expect(r.stdout).toContain('Since the save: 1 new commit on `main`');
-    expect(r.stdout).toContain('1 uncommitted file.'); // delulu's own folder is not the user's change
+  it('reports commits and uncommitted files, from the repo part and not from the summary', () => {
+    const w = world();
+    const first = git(w.repo, 'rev-parse', '--short', 'HEAD');
+    git(w.repo, 'commit', '-q', '--allow-empty', '-m', 'two');
+    const second = git(w.repo, 'rev-parse', '--short', 'HEAD');
+    put(w, 5, { body: `## Summary\nBranch \`demo\` at \`${first}\` was merged.\n\n## Repo when saved\nBranch \`main\` at \`${second}\`, no uncommitted files` });
+    git(w.repo, 'commit', '-q', '--allow-empty', '-m', 'after');
+    writeFileSync(join(w.repo, 'new.txt'), 'x');
+    expect(run(w)).toContain('Since the save: 1 new commit on `main`, 1 uncommitted file.');
   });
 
-  it("does not count the line delulu adds to .gitignore as the user's change", () => {
-    const { repo, base, config } = repoWith();
-    writeFileSync(join(repo, '.gitignore'), 'node_modules');
-    git(repo, 'add', '.gitignore');
-    git(repo, 'commit', '-q', '-m', 'ignore');
-    const saved = git(repo, 'rev-parse', '--short', 'HEAD');
-    handoff(base, '2026-09-15T10-00-00', `# p handoff\n\n## Repo when saved\nBranch \`main\` at \`${saved}\`, no uncommitted files\n`);
-    writeFileSync(join(repo, '.gitignore'), 'node_modules\n.delulu-handoff/\n');
-    expect(run(repo, config).stdout).toContain('0 uncommitted files.');
-    writeFileSync(join(repo, '.gitignore'), 'node_modules\n.delulu-handoff/\ndist/\n');
-    expect(run(repo, config).stdout).toContain('1 uncommitted file.');
+  it('says when the user kept typing in the saved session after it was saved, however soon', () => {
+    const w = world();
+    const log = session(w, 'aaaaaaaa-1', -60_000 * 5 + 30_000);
+    put(w, 5, { session: log });
+    expect(run(w)).toContain('the saved session kept going after it was saved: 1 more message from the user, from line 1');
+    put(w, 1, { session: log });
+    expect(run(w)).not.toContain('kept going');
+  });
+});
+
+describe('load: work no handoff holds', () => {
+  it('warns about a session never saved, wherever in the project it was launched, and how to rebuild it', () => {
+    const w = world();
+    put(w, 30);
+    mkdirSync(join(w.repo, 'app'));
+    session(w, 'bbbbbbbb-2', -60_000, join(w.repo, 'app'));
+    session(w, 'cccccccc-3', -60_000, `${w.repo}-old`);
+    const out = run(w);
+    expect(out).toMatch(/Heads up: 1 session in this project was active after this was saved and never saved: one last active [^\n]*bbbbbbbb-2\.jsonl\)\. To carry one on, rebuild its handoff: node ".*" --recover/);
+    expect(out).not.toContain('cccccccc');
+    expect(out).toContain('pass on the heads-up above to the user');
   });
 
-  it('warns about sessions in this project active after the save that were never saved', () => {
-    const { repo, base, config } = repoWith();
-    handoff(base, '2026-09-15T10-00-00', '# p handoff\nTranscript: ~/x/aaaaaaaa-1.jsonl (L123 means line 123 of it)\n');
-    const dir = join(config, 'projects', projectSlugs(repo)[0]);
-    mkdirSync(dir, { recursive: true });
+  it('does not call a session never saved when it saved here or in a worktree, but says it went on', () => {
+    const w = world();
+    const log = session(w, 'bbbbbbbb-2', -60_000);
+    put(w, 60, { session: log });
+    put(w, 30, { session: '~/x/aaaaaaaa-1.jsonl' });
+    const out = run(w);
+    expect(out).not.toContain('never saved');
+    expect(out).toContain('1 other session went on working after saving');
+  });
+
+  it('judges a session by its last record, not by a file date the app bumped', () => {
+    const w = world();
+    put(w, 30);
+    const file = session(w, 'dddddddd-4', -60_000 * 60 * 24);
     const later = new Date(Date.now() + 600_000);
-    for (const id of ['aaaaaaaa-1', 'bbbbbbbb-2']) { writeFileSync(join(dir, `${id}.jsonl`), '{}\n'); utimesSync(join(dir, `${id}.jsonl`), later, later); }
-    const r = run(repo, config);
-    expect(r.stdout).toContain('1 session in this project was active after this was saved and was never saved');
-    expect(r.stdout).toContain('bbbbbbbb');
-    expect(r.stdout).not.toContain('aaaaaaaa-1.jsonl)');
-    expect(r.stdout).toMatch(/one last active \w{3} \w{3} \d+ at [\d:]+ [AP]M \([^)]*bbbbbbbb-2\.jsonl\)/);
-    expect(r.stdout).toContain('pass on the heads-up above to the user');
+    utimesSync(file, later, later);
+    expect(run(w)).not.toContain('Heads up');
   });
 
-  it('counts a session in another worktree of the repo as unsaved work too', () => {
-    const { repo, base, config } = repoWith();
-    const tree = join(temp('delulu-load-wt-'), 'wt');
-    git(repo, 'worktree', 'add', '-q', '-b', 'side', tree);
-    handoff(base, '2026-09-15T10-00-00', '# p handoff\nTranscript: ~/x/aaaaaaaa-1.jsonl (L123 means line 123 of it)\n');
-    const dir = join(config, 'projects', projectSlugs(realpathSync(tree))[0]);
-    mkdirSync(dir, { recursive: true });
-    const later = new Date(Date.now() + 600_000);
-    writeFileSync(join(dir, 'dddddddd-4.jsonl'), '{}\n');
-    utimesSync(join(dir, 'dddddddd-4.jsonl'), later, later);
-    expect(run(repo, config).stdout).toContain('dddddddd');
+  it('rebuilds a handoff from a session nobody saved, and from no other project', () => {
+    const w = world();
+    session(w, 'bbbbbbbb-2', -60_000, w.repo, 'move the lamp to the left bank');
+    expect(run(w)).toContain('--recover');
+    const out = run(w, '', '--recover', 'bbbbbbbb-2');
+    expect(out).toContain('Rebuilt from a session that was never saved');
+    expect(out).toContain('- move the lamp to the left bank');
+    session(w, 'eeeeeeee-5', -60_000, temp('delulu-other-'), 'PRIVATE');
+    expect(run(w, '', '--recover', 'eeeeeeee-5')).toContain('no session of this project');
+  });
+});
+
+describe('load: looking things up', () => {
+  it('finds what the user said in any save of the project, and says which', () => {
+    const w = world();
+    put(w, 60, { name: 'poster work', record: "# p\n\n## The user's messages, newest first\n- no confetti, it is too much\n\n- make the bike red\n" });
+    put(w, 5, { name: 'game night' });
+    const out = run(w, '', '--find', 'too', 'confetti');
+    expect(out).toMatch(/\[poster work, [A-Z][a-z]{2} \d{1,2}(?: \d{4})?\] - no confetti, it is too much/);
+    expect(out).not.toContain('bike');
+    expect(run(w, '', '--find', 'zebra')).toContain('nothing saved for this project holds all of: zebra');
+  });
+});
+
+describe('load: size', () => {
+  it('never adds more than its ceiling to the window, and sends the agent to search, not to read on', () => {
+    const w = world();
+    put(w, 5, { body: `SUMMARY\n${'- an old handoff kept every message, é\n'.repeat(5000)}END` });
+    for (let k = 0; k < 40; k++) put(w, 60 + k, { name: `job ${k}` });
+    for (let k = 0; k < 30; k++) session(w, `ffffffff-${k}`, -1000);
+    const out = run(w, 'word '.repeat(3000));
+    expect(Buffer.byteLength(out)).toBeLessThanOrEqual(22_100);
+    expect(out).toContain('SUMMARY');
+    expect(out).not.toContain('END');
+    expect(out).toContain('do not read the whole file');
+    expect(run(w, '', '--list').length).toBeLessThan(2_000);
   });
 
-  it('does not call a later session unsaved when it saved its own handoff', async () => {
-    const { repo, base, config } = repoWith();
-    const dir = join(config, 'projects', projectSlugs(repo)[0]);
-    mkdirSync(dir, { recursive: true });
-    const later = new Date(Date.now() + 600_000);
-    writeFileSync(join(dir, 'bbbbbbbb-2.jsonl'), '{}\n');
-    utimesSync(join(dir, 'bbbbbbbb-2.jsonl'), later, later);
-    handoff(base, '2026-09-10T10-00-00', '# p handoff\nTranscript: ~/x/aaaaaaaa-1.jsonl (L123 means line 123 of it)\nOLDER\n');
-    await new Promise((done) => { setTimeout(done, 20); });
-    handoff(base, '2026-09-11T10-00-00', '# p handoff\nTranscript: ~/x/bbbbbbbb-2.jsonl (L123 means line 123 of it)\n');
-    utimesSync(join(base, '2026-09-11T10-00-00'), later, later);
-    const r = run(repo, config, '2026-09-10');
-    expect(r.stdout).toContain('OLDER');
-    expect(r.stdout).not.toContain('bbbbbbbb');
+  it('keeps a search small however much matches', () => {
+    const w = world();
+    put(w, 5, { record: Array.from({ length: 300 }, (_, k) => `- ask ${k} about the lamp ${'word '.repeat(200)}`).join('\n\n') });
+    const out = run(w, '', '--find', 'lamp');
+    expect(out.length).toBeLessThan(4_500);
+    expect(out).toMatch(/\(\d+ more: use more words\)/);
   });
 
-  it('names a note left by a save that never ran, and keeps it out of git', () => {
-    const { repo, base, config } = repoWith();
-    handoff(base, '2026-09-15T10-00-00', '# p handoff\nMAIN\n');
-    writeFileSync(join(base, 'note-cccccccc-3.md'), 'unsaved summary');
-    const r = run(repo, config);
-    expect(r.stdout).toContain('A save that never finished left a note');
-    expect(r.stdout).toContain('note-cccccccc-3.md');
-    writeFileSync(join(base, 'footer-fix.md'), 'unsaved summary');
-    expect(run(repo, config).stdout).toContain('left 2 notes');
-    expect(readFileSync(join(repo, '.gitignore'), 'utf8')).toContain('.delulu-handoff/');
-  });
-
-  it('judges a session by its last record, not by a file date the app bumped on an old transcript', () => {
-    const { repo, base, config } = repoWith();
-    handoff(base, '2026-09-15T10-00-00', '# p handoff\nTranscript: ~/x/aaaaaaaa-1.jsonl (L123 means line 123 of it)\n');
-    const dir = join(config, 'projects', projectSlugs(repo)[0]);
-    mkdirSync(dir, { recursive: true });
-    const later = new Date(Date.now() + 600_000);
-    const old = join(dir, 'cccccccc-3.jsonl');
-    writeFileSync(old, '{"type":"user","timestamp":"2026-09-08T16:53:20.427Z"}\n{"type":"last-prompt"}\n');
-    utimesSync(old, later, later);
-    expect(run(repo, config).stdout).not.toContain('Heads up');
-  });
-
-  it('prints a handoff too big for one output in part, with exactly how to read the rest', () => {
-    const { repo, base, config } = repoWith();
-    handoff(base, '2026-09-15T10-00-00', `# p handoff\n${'- a line of the handoff that keeps going\n'.repeat(1500)}END\n`);
-    const r = run(repo, config);
-    expect(Buffer.byteLength(r.stdout)).toBeLessThan(30_000);
-    expect(r.stdout).toMatch(/The handoff continues\. Read the rest before replying: .*handoff\.md, from line \d+\./);
-    expect(r.stdout).not.toContain('END');
+  it('keeps a rebuilt handoff small too', () => {
+    const w = world();
+    const file = session(w, 'bbbbbbbb-2', -60_000);
+    writeFileSync(file, Array.from({ length: 200 }, (_, k) => JSON.stringify({ type: 'user', uuid: `u${k}`, cwd: w.repo, timestamp: iso(-60_000), origin: { kind: 'human' }, message: { role: 'user', content: `ask ${k} ${'word '.repeat(500)}` } })).join('\n'));
+    expect(run(w, '', '--recover', 'bbbbbbbb-2').length).toBeLessThan(17_000);
   });
 
   it('lists handoffs newest first', () => {
-    const { repo, base, config } = repoWith();
-    handoff(base, '2026-09-10T08-00-00', '# a\n');
-    handoff(base, '2026-09-12T08-00-00', '# b\n');
-    const lines = run(repo, config, '--list').stdout.split('\n').filter((l) => l.startsWith('- '));
-    expect(lines.map((l) => l.slice(0, 16))).toEqual(['- Sep 12 handoff', '- Sep 10 handoff']);
+    const w = world();
+    put(w, 60, { name: 'one' });
+    put(w, 5, { name: 'two' });
+    expect(run(w, '', '--list').split('\n').filter((l) => l.startsWith('- ')).map((l) => l.slice(0, 5))).toEqual(['- two', '- one']);
   });
 });

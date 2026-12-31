@@ -1,24 +1,28 @@
 ---
 description: "Save this session so a fresh one picks up where it stopped"
 argument-hint: "optional: anything the next session should know"
-allowed-tools: Bash(node:*), Write
+allowed-tools: Bash(node:*)
 ---
 
-Save this session for the next one. Do not ask the user anything.
+First check your background work: agents, workflows and commands. If any of it has not finished, do not save yet. Tell the user what is still running, wait for it, take in what it found, and then save. Save early only when the user says to, or for something meant to keep running, such as a dev server: add `--now` after the name, and say in what you write that it was left running. Ask the user nothing else.
 
-1. Name this session: 2 or 3 plain lowercase words saying what it was about, with spaces between them, like `checkout page fix`. It is how the user will find this handoff again.
+Then write what a fresh session needs to carry on exactly here, without the user explaining anything again. Write it your way. Size it to the session: a short one needs little, and a long one with a lot open needs the whole 12,000 characters. Use real dates.
 
-2. Write your summary of this session to `.delulu-handoff/<name>.md` in the project folder with the Write tool. Cover this session only, short and specific:
-   - Where things stand. Use real dates, never words like "tonight" or "earlier".
-   - What we found: conclusions the next session would otherwise have to work out again.
-   - Decided this session: only what was reasoned through and settled in this session, each with the user's own words that settled it, quoted briefly, when there were any. A pick from a question decides only what that question asked; never widen it into a general rule. Leave out anything from earlier sessions unless it was settled again in this one.
-   - The next step.
-   - What not to do, and what did not work.
+Sessions like you tend to drop these, so make sure they are there:
 
-3. Run this command with the same name and show the user its output:
+- What the user said about each thing they were shown: their verdict in their own words, how sure they were and what they had actually seen. If they never reacted, say so.
+- What is finished and should not be done or checked again, and what they like and want left alone.
+- Each thing turned down, dropped or undone: who decided, why, and how far that reaches.
+- Limits the user set, with their exact scope, and yeses that are not carried out yet.
+- How you two were working: what they leave to you, how they want things shown and said, the tools and helpers they want used or avoided, and what annoyed them.
+- Work in other chats that this one depends on or must not disturb.
 
-   ```
-   node "${CLAUDE_PLUGIN_ROOT}/hook/handoff.mjs" "<name>"
-   ```
+If something was never settled, say that instead of guessing. Leave out what git or the code already shows.
 
-That is all. Do not edit the handoff it writes.
+Send it all in this one command, and show the user what it prints. The name is 2 or 3 plain lowercase words for what the session was about, like `checkout page fix`.
+
+```
+node "${CLAUDE_PLUGIN_ROOT}/hook/handoff.mjs" "<name>" <<'DELULU_END_OF_NOTE_7Q4X'
+<what you wrote>
+DELULU_END_OF_NOTE_7Q4X
+```

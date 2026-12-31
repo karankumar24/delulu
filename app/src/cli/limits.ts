@@ -1,13 +1,14 @@
-// How much a handoff may be. One number, used by the writer and by resume, so they cannot disagree.
+// What delulu may add to a window. It exists to keep the new one clear, so everything it prints has a
+// ceiling, and what does not fit stays on disk to be searched.
 
-/**
- * About what one command output shows whole. Past this the app swaps the output for a short preview,
- * so anything longer reaches the next session only as a pointer to the file on disk.
- */
-export const ONE_READ_BYTES = 27_000;
-
-/** What resume prints above the handoff: its own lines, at their longest. */
-const RESUME_LINES_BYTES = 1_500;
-
-/** The handoff's share of one read. The writer shrinks to this; resume cuts at ONE_READ_BYTES. */
-export const HANDOFF_BYTES = ONE_READ_BYTES - RESUME_LINES_BYTES;
+/** All of a resume: its own lines and the handoff. Well under what the app shows whole. */
+export const RESUME_BYTES = 22_000;
+/** The longest summary a save takes, in bytes, since other scripts take two or three each. The command asks for less. */
+export const NOTE_BYTES = 15_000;
+/** An error, with whatever it quotes. */
+export const ERROR_CHARS = 600;
+/** One search, and one thing it found. */
+export const FIND_CHARS = 4_000;
+export const HIT_CHARS = 400;
+/** Rows in a list of handoffs, or of work still running. */
+export const ROWS = 12;
