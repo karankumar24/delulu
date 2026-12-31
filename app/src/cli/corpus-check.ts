@@ -11,8 +11,11 @@ import { APP_NOTICES, extractSession } from './extract';
 import type { Extraction, Said } from './extract';
 import { obj, str, textOf } from './json';
 import type { Rec } from './json';
-import { HANDOFF_BYTES } from './limits';
+import { RESUME_BYTES } from './limits';
 import { renderHandoff } from './write';
+
+/** What is left for the handoff after the lines resume prints above it. */
+const HANDOFF_BYTES = RESUME_BYTES - 3_500;
 
 const flat = (s: string) => s.replace(/\s+/g, ' ').trim();
 
@@ -28,7 +31,7 @@ const CHECKS = [
   'every save marked',
   'every user record placed',
   'every line readable',
-  'everything but your own words fits one read',
+  'the handoff loads whole',
 ] as const;
 type Check = (typeof CHECKS)[number];
 const tally = new Map<Check, { passed: number; failed: string[] }>(CHECKS.map((c) => [c, { passed: 0, failed: [] }]));
@@ -47,8 +50,11 @@ const APP_BLOCK = /^<(?:task-notification|system-reminder|create-pr-command|ci-m
 // text, and `! command` without the shell's output. Its own copy, like APP_BLOCK.
 const asShown = (t: string) => t
   .replace(/<bash-input>([\s\S]*?)<\/bash-input>(?:<bash-stdout>[\s\S]*?<\/bash-stdout>)?(?:<bash-stderr>[\s\S]*?<\/bash-stderr>)?/g, (_, c: string) => `! ${c.trim()}`)
-  .replace(/<pasted_content id="([^"]*)">\n?([\s\S]*?)\n?<\/pasted_content id="\1">/g, '$2')
+  .replace(/<pasted_content id="([^"]*)">\n?([\s\S]*?)\n?<\/pasted_content id="\1">/g, (_, _id: string, body: string) => `Pasted, not typed:\n${body.replace(/^/gm, '> ')}`)
   .trim();
+
+/** A turn the app's own field says it started: a wake-up or a notice. */
+const BY_APP = (r: Rec | undefined): boolean => r?.turnOrigin === 'scheduled' || r?.turnOrigin === 'host_synthetic';
 
 /** `/name words` as delivered or carried, against `/name words` as typed. The app may add a plugin prefix. */
 function sameCommand(text: string, typed: RegExpExecArray, exact: boolean): boolean {
@@ -65,7 +71,6 @@ const totals = { sessions: 0, said: 0, asked: 0, questions: 0, notices: 0, conti
 const outcomes = new Map<string, number>();
 const neverSent: string[] = [];
 /** Sessions whose own messages push the handoff past one read, so resume prints part and points on. */
-const overOneRead: string[] = [];
 const endings = new Map<string, number>();
 
 // A save is the typed command, or the agent starting the handoff skill or the capture command it runs.
@@ -133,7 +138,7 @@ for (const project of readdirSync(root, { withFileTypes: true }).filter((d) => d
       const kind = obj(r.origin ?? att?.origin)?.kind;
       const name = raw.match(/<command-name>\s*([^<\s]+)/)?.[1];
       const words = raw.match(/<command-args>([\s\S]*?)<\/command-args>/)?.[1] ?? '';
-      delivered.push({ line: i + 1, text: name ? `${name} ${words}`.trim() : asShown(raw), app: r.isMeta === true || (kind !== undefined && kind !== 'human') });
+      delivered.push({ line: i + 1, text: name ? `${name} ${words}`.trim() : asShown(raw), app: r.isMeta === true || BY_APP(r) || (kind !== undefined && kind !== 'human') });
     });
     const carried = new Set(said.map((s) => s.text));
     const carriedFlat = said.map((s) => flat(s.text));
@@ -196,7 +201,8 @@ for (const project of readdirSync(root, { withFileTypes: true }).filter((d) => d
           if (result?.interruptedByShutdown === true && c.answer.outcome !== 'app-closed') bad(`app closed, carried as ${c.answer.outcome}`);
           if (c.answer.outcome === 'declined' && result?.interruptedByShutdown === true) bad('app shutdown carried as a decline');
           const raw = answers?.[str(q.question)];
-          const expected = (typeof raw === 'string' ? [raw] : Array.isArray(raw) ? raw : []).map((v) => str(v).trim()).filter(Boolean);
+          const joined = typeof raw === 'string' && !labels.includes(raw) ? raw.split(', ') : [];
+          const expected = (joined.length > 1 && joined.every((v) => labels.includes(v)) ? joined : typeof raw === 'string' ? [raw] : Array.isArray(raw) ? raw : []).map((v) => str(v).trim()).filter(Boolean);
           if (expected.length && (c.answer.outcome !== 'answered' || c.answer.items.map((x) => x.text).join('\x00') !== expected.join('\x00'))) bad(`answer changed: "${clip(expected.join(', '))}"`);
           if (c.answer.outcome !== 'answered') return;
           for (const item of c.answer.items) {
@@ -232,7 +238,7 @@ for (const project of readdirSync(root, { withFileTypes: true }).filter((d) => d
     if (!lastPrompt) totals.noLastPrompt++;
     else {
       const lp = flat(lastPrompt).replace(/…$/, '');
-      const sent = [...said.filter((s) => s.how !== 'queued' && flat(s.text) !== ''), ...ex.notices.filter((n) => recs[n.line - 1]?.type !== 'attachment')];
+      const sent = [...said.filter((s) => s.how !== 'queued' && flat(s.text) !== ''), ...ex.notices.filter((n) => recs[n.line - 1]?.type !== 'attachment' && !BY_APP(recs[n.line - 1]))];
       const ordered = sent.map((s) => ({ line: s.line, text: s.text })).sort((a, b) => a.line - b.line);
       const last = ordered.at(-1);
       // A message sent mid-turn joins that turn's prompt id, and the app may keep the prompt that opened it.
@@ -240,7 +246,9 @@ for (const project of readdirSync(root, { withFileTypes: true }).filter((d) => d
       const sameTurn = !!last && !!pid(last.line) && ordered.some((s) => pid(s.line) === pid(last.line) && flat(s.text).startsWith(lp));
       // A continued session's record can still hold the last prompt of the session it copied.
       const fromCopy = !!ex.copied && delivered.some((d) => !own(d.line) && flat(d.text).startsWith(lp));
-      if (BARE_COMMAND.test(lp) || (last && flat(last.text).startsWith(lp)) || sameTurn || fromCopy) pass('last prompt matches');
+      // The app's own turns update it too: a /loop wake-up, or a notice it wrote.
+      const wokeWith = (p: string) => delivered.some((d) => d.app && flat(d.text).startsWith(p));
+      if (BARE_COMMAND.test(lp) || (last && (flat(last.text).startsWith(lp) || flat(last.text.replace(/Pasted, not typed:\n/g, '').replace(/^> /gm, '')).startsWith(lp))) || sameTurn || fromCopy || wokeWith(lp)) pass('last prompt matches');
       else fail('last prompt matches', sid, `app says "${clip(lp, 60)}", last carried is ${last ? `"${clip(last.text, 60)}" (L${last.line})` : 'nothing'}`);
     }
 
@@ -333,17 +341,11 @@ for (const project of readdirSync(root, { withFileTypes: true }).filter((d) => d
     if (ex.unreadable.length) fail('every line readable', sid, `lines ${ex.unreadable.slice(0, 8).join(', ')}`);
     else pass('every line readable');
 
-    // 12. Everything delulu decides to carry fits one read, after shrinking. The user's own messages
-    // are never cut to fit, so they are measured apart: when they push a handoff past one read,
-    // resume prints as far as it can and names the file and line to read on, dropping the oldest
-    // messages first because they sit last. (The agent's summary is not here to add: this session is
-    // over, so what is measured is the floor, not the total.)
-    const page = renderHandoff({ project: 'p', savedAt: new Date(), transcript: file, folder: sid, ex,
-      repo: { branch: 'main', commit: 'abc1234', uncommitted: 0, commits: [] }, redact: (t) => t });
-    const head = Buffer.byteLength(page.split("\n## The user's messages")[0]);
-    if (head > HANDOFF_BYTES) fail('everything but your own words fits one read', sid, `${head} bytes, ${head - HANDOFF_BYTES} over, after shrinking`);
-    else pass('everything but your own words fits one read');
-    if (Buffer.byteLength(page) > HANDOFF_BYTES) overOneRead.push(`${sid}  ${Buffer.byteLength(page)} bytes`);
+    // 12. What resume loads fits one read, with room for the longest summary the command asks for.
+    const page = renderHandoff({ project: 'p', root: '/p', savedAt: new Date(), transcript: file, ex, note: 'x'.repeat(12_000),
+      repo: { folder: '/p', branch: 'main', commit: 'abc1234', uncommitted: 0, commits: [] }, redact: (t) => t });
+    if (Buffer.byteLength(page) > HANDOFF_BYTES) fail('the handoff loads whole', sid, `${Buffer.byteLength(page)} bytes`);
+    else pass('the handoff loads whole');
   }
 }
 
@@ -358,7 +360,6 @@ out.push(`answers: ${[...outcomes].map(([k, v]) => `${v} ${k}`).join(', ')}`);
 out.push(`helpers: ${[...endings].sort().map(([k, v]) => `${v} ${k}`).join(', ')}`);
 out.push(`extraction took ${(totals.ms / 1000).toFixed(1)}s in all, slowest session ${(totals.slowest / 1000).toFixed(2)}s; ${totals.noLastPrompt} sessions have no last-prompt record to check`);
 out.push(`enqueued but never sent (edited or cancelled first), so not expected: ${neverSent.length}${neverSent.length ? `, e.g. ${neverSent.slice(0, 3).join('; ')}` : ''}`);
-out.push(`your own messages push the handoff past one read in ${overOneRead.length} session(s), where resume prints part and names the file${overOneRead.length ? `: ${overOneRead.slice(0, 3).join('; ')}` : ''}`);
 out.push('');
 let failed = 0;
 for (const [name, { passed, failed: f }] of tally) {

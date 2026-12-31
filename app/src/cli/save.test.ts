@@ -1,10 +1,13 @@
-// The capture /delulu:handoff runs: the agent's note is already written, one command, one handoff out.
+// The save /delulu:handoff runs: the agent's note on standard input, one command, one folder out, in the
+// user's own store and never in the project.
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { build } from 'esbuild';
+import { projectSlugs } from './resolve-log';
+import { projectSaves } from './store';
 
 const BUNDLES = mkdtempSync(join(tmpdir(), 'delulu-save-bundle-'));
 const SAVE = join(BUNDLES, 'save.mjs');
@@ -14,181 +17,172 @@ beforeAll(async () => {
 afterAll(() => rmSync(BUNDLES, { recursive: true, force: true }));
 
 const made: string[] = [];
+let home = '';
 afterEach(() => { while (made.length) rmSync(made.pop()!, { recursive: true, force: true }); });
-const env = (() => { const e = { ...process.env }; delete e.CLAUDE_CODE_SESSION_ID; return e; })();
-const at = () => new Date().toISOString();
-const user = (text: string) => ({ type: 'user', uuid: `u-${Math.random()}`, timestamp: at(), origin: { kind: 'human' }, message: { role: 'user', content: text } });
-const reply = (text: string) => ({ type: 'assistant', uuid: `a-${Math.random()}`, timestamp: at(), message: { role: 'assistant', content: [{ type: 'text', text }] } });
+const temp = (n: string) => { const d = realpathSync(mkdtempSync(join(tmpdir(), n))); made.push(d); return d; };
+const at = (ms = 0) => new Date(Date.now() + ms).toISOString();
+let n = 0;
+const user = (text: string, over: object = {}) => ({ type: 'user', uuid: `u-${++n}`, timestamp: at(-60_000), origin: { kind: 'human' }, message: { role: 'user', content: text }, ...over });
+const reply = (text: string) => ({ type: 'assistant', uuid: `a-${++n}`, timestamp: at(-50_000), message: { role: 'assistant', content: [{ type: 'text', text }] } });
+const saveCall = (name: string, id = 's') => ({ type: 'assistant', uuid: `a-${++n}`, timestamp: at(-40_000), message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Bash', input: { command: `node "/p/hook/handoff.mjs" "${name}"` } }] } });
+const git = (repo: string, ...a: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.email=t@t.io', '-c', 'user.name=t', ...a], { encoding: 'utf8' }).trim();
+const write = (file: string, recs: object[]) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, `${recs.map((r) => JSON.stringify(r)).join('\n')}\n`); return file; };
 
-function setup(recs: object[]): { repo: string; log: string; base: string } {
-  const repo = mkdtempSync(join(tmpdir(), 'delulu-save-'));
-  const logs = mkdtempSync(join(tmpdir(), 'delulu-save-log-'));
-  made.push(repo, logs);
-  execFileSync('git', ['init', '-q'], { cwd: repo });
-  execFileSync('git', ['-c', 'user.email=t@t.io', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'start'], { cwd: repo });
-  const log = join(logs, 'session.jsonl');
-  writeFileSync(log, `${recs.map((r) => JSON.stringify(r)).join('\n')}\n`);
-  return { repo, log, base: join(repo, '.delulu-handoff') };
+function setup(recs: object[]): { repo: string; log: string } {
+  home = join(temp('delulu-home-'), 'store');
+  const repo = temp('delulu-save-');
+  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'config', 'user.email', 't@t.io');
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'start');
+  return { repo, log: write(join(temp('delulu-save-log-'), 'aaaaaaaa-1.jsonl'), recs) };
 }
-const run = (repo: string, log: string) => spawnSync('node', [SAVE, '--repo', repo, '--log', log], { encoding: 'utf8', env });
-const folders = (base: string) => readdirSync(base).filter((f) => /^\d{4}-/.test(f)).sort();
+const env = (over: NodeJS.ProcessEnv = {}) => { const e: NodeJS.ProcessEnv = { ...process.env, DELULU_HOME: home, ...over }; if (!over.CLAUDE_CODE_SESSION_ID) delete e.CLAUDE_CODE_SESSION_ID; return e; };
+const run = (repo: string, log: string, name = '', note = '') => spawnSync('node', [SAVE, ...(name ? [name] : []), '--repo', repo, '--log', log], { encoding: 'utf8', env: env(), input: note });
+const saves = (repo: string) => { const was = process.env.DELULU_HOME; process.env.DELULU_HOME = home; try { return projectSaves(repo); } finally { if (was === undefined) delete process.env.DELULU_HOME; else process.env.DELULU_HOME = was; } };
+const newest = (repo: string, file = 'handoff.md') => readFileSync(join(saves(repo)[0].dir, file), 'utf8');
 
 describe('save', () => {
-  it('writes one handoff from the note and the transcript, and removes the note so it is never reused', () => {
-    const { repo, log, base } = setup([user('fix the footer'), reply('Fixed.')]);
-    mkdirSync(base);
-    writeFileSync(join(base, 'note.md'), 'Footer fixed. Next: ship.\n\nDecided this session:\n- Keep docs plain (L1)\n');
-    const r = run(repo, log);
+  it('writes the summary to load, and beside it the record to search', () => {
+    const { repo, log } = setup([user('fix the footer'), reply('Fixed.')]);
+    const r = run(repo, log, 'footer fix', 'Footer fixed. Next: ship.\n');
     expect(r.status).toBe(0);
-    expect(folders(base)).toHaveLength(1);
-    const out = readFileSync(join(base, folders(base)[0], 'handoff.md'), 'utf8');
-    expect(out).toContain("## Last agent's summary (not checked, so confirm anything it calls done, committed or pushed with git)\nFooter fixed. Next: ship.");
-    expect(out).toContain('Decided this session:\n- Keep docs plain (L1)');
-    expect(out).toContain('fix the footer');
-    expect(existsSync(join(base, 'note.md'))).toBe(false);
-    expect(r.stdout).toMatch(/^delulu saved this session: \w{3} \d{1,2} handoff$/m);
+    expect(r.stdout).toBe('delulu saved this session: footer fix\nLoad it from any folder with: /delulu:resume footer fix\n');
+    expect(newest(repo)).toMatch(/^# footer fix · delulu-save-\S+ handoff · saved /);
+    expect(newest(repo)).toContain("## Last agent's summary (not checked, so confirm anything it calls done, committed or pushed with git)\nFooter fixed. Next: ship.");
+    expect(newest(repo, 'messages.md')).toContain('- fix the footer');
   });
 
-  it("names the handoff with the agent's name line, keeps it out of the summary, and never reuses another session's name", () => {
-    const { repo, log, base } = setup([user('fix the footer'), reply('Fixed.')]);
-    mkdirSync(base);
-    writeFileSync(join(base, 'note.md'), 'name: Footer fix, part one!\n\nFooter fixed. Next: ship.\n');
-    const first = run(repo, log);
-    expect(first.stdout).toMatch(/^delulu saved this session: footer fix part$/m);
-    const out = readFileSync(join(base, folders(base)[0], 'handoff.md'), 'utf8');
-    expect(out.split('\n')[0]).toMatch(/^# footer fix part · delulu-save-\S+ handoff · saved /);
-    expect(out).toContain('pushed with git)\nFooter fixed. Next: ship.');
-    expect(out).not.toContain('name:');
-    const other = join(repo, '..', `${repo.split('/').pop()}-other.jsonl`);
-    made.push(other);
-    // Started a minute ago, so the note written next is never older than the session on a coarse clock.
-    writeFileSync(other, `${JSON.stringify({ ...user('another window'), timestamp: new Date(Date.now() - 60_000).toISOString() })}\n`);
-    writeFileSync(join(base, 'note.md'), '**Name:** footer fix part one\nSecond pass.\n');
-    expect(run(repo, other).stdout).toMatch(/^delulu saved this session: footer fix part 2$/m);
-  });
-
-  it('replaces its own earlier handoff when the same session saves again, keeping the name', () => {
-    const { repo, log, base } = setup([user('fix the footer'), reply('Fixed.')]);
-    mkdirSync(base);
-    writeFileSync(join(base, 'note.md'), 'name: footer fix\n\nFirst pass.\n');
-    run(repo, log);
-    const [first] = folders(base);
-    writeFileSync(join(base, 'note.md'), 'name: footer fix\n\nSecond pass.\n');
-    expect(run(repo, log).stdout).toMatch(/^delulu saved this session: footer fix$/m);
-    expect(folders(base)).toHaveLength(1);
-    expect(folders(base)[0]).not.toBe(first);
-    expect(readFileSync(join(base, folders(base)[0], 'handoff.md'), 'utf8')).toContain('Second pass.');
-  });
-
-  it('still saves when no note was written, and says so', () => {
-    const { repo, log } = setup([user('fix the footer')]);
-    const r = run(repo, log);
-    expect(r.status).toBe(0);
-    expect(r.stdout).toContain('No summary was written');
-  });
-
-  it('copies nothing from an earlier handoff: a handoff is about the one session it saves', () => {
-    const { repo, log, base } = setup([user('go')]);
-    mkdirSync(join(base, '2026-09-01T10-00-00'), { recursive: true });
-    writeFileSync(join(base, '2026-09-01T10-00-00', 'handoff.md'), '# x\n\n## Standing rules\n- Ask before subagents. "ask me" (a:L2)\n');
-    writeFileSync(join(base, 'note.md'), 'Summary.\n');
-    const r = run(repo, log);
-    const out = readFileSync(join(base, folders(base).at(-1)!, 'handoff.md'), 'utf8');
-    expect(out).not.toContain('Ask before subagents');
-    expect(r.stdout).not.toMatch(/rule/i);
-  });
-
-  it("reads only this session's own note, so a second window saving in the same folder keeps its summary", () => {
-    const { repo, log, base } = setup([user('fix the footer')]);
-    mkdirSync(base);
-    writeFileSync(join(base, 'note-aaaaaaaa-1.md'), 'Mine.\n');
-    writeFileSync(join(base, 'note-bbbbbbbb-2.md'), 'The other window.\n');
-    const r = spawnSync('node', [SAVE, '--repo', repo, '--log', log], { encoding: 'utf8', env: { ...env, CLAUDE_CODE_SESSION_ID: 'aaaaaaaa-1' } });
-    expect(r.status).toBe(0);
-    const out = readFileSync(join(base, folders(base)[0], 'handoff.md'), 'utf8');
-    expect(out).toContain('Mine.');
-    expect(out).not.toContain('The other window.');
-    expect(existsSync(join(base, 'note-aaaaaaaa-1.md'))).toBe(false);
-    expect(readFileSync(join(base, 'note-bbbbbbbb-2.md'), 'utf8')).toBe('The other window.\n');
-  });
-
-  it('reads the summary file named after the session, and names the handoff with it', () => {
-    const { repo, log, base } = setup([user('fix the footer')]);
-    mkdirSync(base);
-    writeFileSync(join(base, 'footer fix.md'), 'Mine.\n');
-    writeFileSync(join(base, 'other-window.md'), 'The other window.\n');
-    const r = spawnSync('node', [SAVE, 'footer', 'fix', '--repo', repo, '--log', log], { encoding: 'utf8', env });
-    expect(r.stdout).toMatch(/^delulu saved this session: footer fix$/m);
-    const out = readFileSync(join(base, folders(base)[0], 'handoff.md'), 'utf8');
-    expect(out.split('\n')[0]).toMatch(/^# footer fix · /);
-    expect(out).toContain('Mine.');
-    expect(out).not.toContain('The other window.');
-    expect(existsSync(join(base, 'footer fix.md'))).toBe(false);
-    expect(readFileSync(join(base, 'other-window.md'), 'utf8')).toBe('The other window.\n');
-  });
-
-  it('never reads a file outside the handoff folder, whatever name it is given', () => {
-    const { repo, log, base } = setup([user('go')]);
-    mkdirSync(base);
-    writeFileSync(join(repo, 'secret.md'), 'Not a summary.\n');
-    const r = spawnSync('node', [SAVE, '../secret', '--repo', repo, '--log', log], { encoding: 'utf8', env });
-    expect(r.stdout).toContain('No summary was written');
-    expect(readFileSync(join(base, folders(base)[0], 'handoff.md'), 'utf8')).not.toContain('Not a summary.');
-    expect(existsSync(join(repo, 'secret.md'))).toBe(true);
-  });
-
-  it("falls back to a plain note.md when this session's own note is missing", () => {
-    const { repo, log, base } = setup([user('go')]);
-    mkdirSync(base);
-    writeFileSync(join(base, 'note.md'), 'Plain.\n');
-    spawnSync('node', [SAVE, '--repo', repo, '--log', log], { encoding: 'utf8', env: { ...env, CLAUDE_CODE_SESSION_ID: 'aaaaaaaa-1' } });
-    expect(readFileSync(join(base, folders(base)[0], 'handoff.md'), 'utf8')).toContain('Plain.');
-  });
-
-  it('never removes an older handoff to make room for one saved without a summary', () => {
-    const { repo, log, base } = setup([user('go')]);
-    for (let k = 10; k < 25; k++) {
-      mkdirSync(join(base, `2026-09-${k}T10-00-00`), { recursive: true });
-      writeFileSync(join(base, `2026-09-${k}T10-00-00`, 'handoff.md'), '# x\n');
-    }
-    const r = run(repo, log);
-    expect(folders(base)).toHaveLength(16);
-    expect(r.stdout).toContain('no older handoff was removed');
-    writeFileSync(join(base, 'note.md'), 'Summary.\n');
-    run(repo, log);
-    expect(folders(base)).toHaveLength(15);
-  });
-
-  it('refuses a session with no messages from the user and saves nothing, but still keeps the folder out of git', () => {
-    const { repo, log, base } = setup([reply('hello')]);
-    const r = run(repo, log);
-    expect(r.status).toBe(1);
-    expect(existsSync(base)).toBe(false);
-    expect(readFileSync(join(repo, '.gitignore'), 'utf8')).toContain('.delulu-handoff/');
-  });
-
-  it('keeps handoffs out of git, without counting that edit as the user\'s change next time', () => {
-    const { repo, log, base } = setup([user('go')]);
-    run(repo, log);
-    expect(readFileSync(join(repo, '.gitignore'), 'utf8')).toContain('.delulu-handoff/');
-    run(repo, log);
-    expect(readFileSync(join(base, folders(base).at(-1)!, 'handoff.md'), 'utf8')).toContain('no uncommitted files');
-  });
-
-  it('counts a file of the user\'s whose name only starts like the handoff folder', () => {
-    const { repo, log, base } = setup([user('go')]);
-    writeFileSync(join(repo, '.delulu-handoff-notes.txt'), 'mine');
-    run(repo, log);
-    expect(readFileSync(join(base, folders(base).at(-1)!, 'handoff.md'), 'utf8')).toContain('1 uncommitted file');
-  });
-
-  it('refuses to save through a .delulu-handoff that links somewhere else, and writes nothing there', () => {
+  it('puts nothing in the project, and keeps the store to its owner', () => {
     const { repo, log } = setup([user('go')]);
-    const elsewhere = mkdtempSync(join(tmpdir(), 'delulu-elsewhere-'));
-    made.push(elsewhere);
-    symlinkSync(elsewhere, join(repo, '.delulu-handoff'));
-    const out = run(repo, log);
-    expect(out.stdout).toContain('nothing was saved');
-    expect(readdirSync(elsewhere)).toEqual([]);
+    run(repo, log, 'footer fix', 'Note.');
+    expect(readdirSync(repo)).toEqual(['.git']);
+    expect(statSync(home).mode & 0o777).toBe(0o700);
+    expect(statSync(saves(repo)[0].file).mode & 0o777).toBe(0o600);
+  });
+
+  it('never deletes or replaces an earlier save, however thin or many the later ones are', () => {
+    const { repo, log } = setup([user('go')]);
+    run(repo, log, 'ladder fix', 'Decided: keep Postgres, because of the 3 a.m. outage.');
+    for (let k = 0; k < 17; k++) run(repo, log, 'camera swap', k % 2 ? 'Done.' : '');
+    expect(saves(repo)).toHaveLength(18);
+    expect(saves(repo).map((s) => readFileSync(s.file, 'utf8')).join()).toContain('3 a.m. outage');
+  });
+
+  it("gives another session's name a number, and lets the same session keep its own", () => {
+    const { repo, log } = setup([user('go')]);
+    run(repo, log, 'footer fix', 'One.');
+    expect(run(repo, log, 'footer fix', 'Two.').stdout).toContain('session: footer fix\n');
+    const other = write(join(dirname(log), 'bbbbbbbb-2.jsonl'), [user('another window')]);
+    expect(run(repo, other, 'footer fix', 'Three.').stdout).toContain('session: footer fix 2\n');
+  });
+
+  it('still saves when no summary was sent, says so, and loads more of what the user said', () => {
+    const { repo, log } = setup(Array.from({ length: 9 }, (_, k) => user(`message ${k}`)));
+    const r = run(repo, log);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('No summary was written');
+    expect(newest(repo)).toContain('message 0');
+  });
+
+  it('refuses a summary too long to load, and prints little however much is running', () => {
+    const agents = Array.from({ length: 60 }, (_, k) => ({ type: 'assistant', uuid: `h${k}`, timestamp: at(-50_000), message: { role: 'assistant', content: [{ type: 'tool_use', id: `g${k}`, name: 'Agent', input: { description: `Job ${k} ${'word '.repeat(100)}`, run_in_background: true } }] } }));
+    const { repo, log } = setup([user('go'), ...agents]);
+    expect(run(repo, log, 'x', 'x'.repeat(15_001)).stdout).toContain('the summary is 15,001 bytes');
+    expect(run(repo, log, 'x', 'Note.').stdout.length).toBeLessThan(3_700);
+    expect(saves(repo)).toHaveLength(0);
+  });
+
+  it('refuses a session with no messages from the user, and saves nothing', () => {
+    const { repo, log } = setup([reply('hello')]);
+    expect(run(repo, log, 'x', 'Note.').status).toBe(1);
+    expect(existsSync(home)).toBe(false);
+  });
+
+  it('files the save under the project the session was launched in, wherever the shell is now', () => {
+    setup([user('go')]);
+    const root = temp('delulu-plain-');
+    const sub = join(root, 'web');
+    mkdirSync(sub);
+    git(sub, 'init', '-q');
+    const config = temp('delulu-config-');
+    write(join(config, 'projects', projectSlugs(root)[0], 'cccccccc-3.jsonl'), [user('go', { cwd: root })]);
+    const r = spawnSync('node', [SAVE, 'footer fix'], { cwd: sub, encoding: 'utf8', input: 'MY SUMMARY', env: env({ CLAUDE_CONFIG_DIR: config, CLAUDE_CODE_SESSION_ID: 'cccccccc-3' }) });
+    expect(r.stdout).toContain('delulu saved this session: footer fix');
+    expect(saves(root)).toHaveLength(1);
+    expect(newest(root)).toContain('MY SUMMARY');
+  });
+
+  it('files every worktree of a repo together, so removing one takes no save with it', () => {
+    const { repo, log } = setup([user('go')]);
+    const tree = join(temp('delulu-wt-'), 'wt');
+    git(repo, 'worktree', 'add', '-q', '-b', 'side', tree);
+    run(tree, log, 'side work', 'Note.');
+    expect(newest(repo)).toContain(`Branch \`side\``);
+    git(repo, 'worktree', 'remove', tree);
+    expect(saves(repo)).toHaveLength(1);
+  });
+
+  it('keeps two projects apart when their paths differ only in punctuation', () => {
+    const { log } = setup([user('go')]);
+    const top = temp('delulu-two-');
+    for (const d of ['a-b', 'a_b']) mkdirSync(join(top, d));
+    run(join(top, 'a-b'), log, 'one', 'Note.');
+    expect(saves(join(top, 'a-b'))).toHaveLength(1);
+    expect(saves(join(top, 'a_b'))).toHaveLength(0);
+  });
+
+  it('without a session id, takes the transcript that is saving under this name', () => {
+    const { repo } = setup([user('go')]);
+    const config = temp('delulu-config-');
+    const dir = join(config, 'projects', projectSlugs(repo)[0]);
+    write(join(dir, 'aaaaaaaa-1.jsonl'), [user('MINE'), saveCall('my session')]);
+    write(join(dir, 'bbbbbbbb-2.jsonl'), [user('OTHER'), saveCall('their session'), reply('still working')]);
+    spawnSync('node', [SAVE, 'my session', '--repo', repo], { encoding: 'utf8', input: 'Note.', env: env({ CLAUDE_CONFIG_DIR: config }) });
+    expect(newest(repo)).toContain('MINE');
+  });
+
+  it("lists only the user's own commits as this session's", () => {
+    const { repo, log } = setup([user('go')]);
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'MY WORK');
+    execFileSync('git', ['-C', repo, '-c', 'user.email=mate@x.io', '-c', 'user.name=Mate', 'commit', '-q', '--allow-empty', '-m', 'TEAMMATE WORK']);
+    run(repo, log, 'x', 'Note.');
+    expect(newest(repo, 'messages.md')).toContain('MY WORK');
+    expect(newest(repo, 'messages.md')).not.toContain('TEAMMATE WORK');
+  });
+
+  it('does not save while background work is unfinished, unless told to save now', () => {
+    const agent = { type: 'assistant', uuid: 'h', timestamp: at(-50_000), message: { role: 'assistant', content: [{ type: 'tool_use', id: 'g', name: 'Agent', input: { description: 'Audit the parser', run_in_background: true } }] } };
+    const { repo, log } = setup([user('go'), agent]);
+    const held = run(repo, log, 'x', 'Note.');
+    expect(held.status).toBe(1);
+    expect(held.stdout).toContain('not saved yet, because this work has not finished:\n- Subagent "Audit the parser"');
+    expect(saves(repo)).toHaveLength(0);
+    const now = spawnSync('node', [SAVE, '--now', 'x', '--repo', repo, '--log', log], { encoding: 'utf8', env: env(), input: '' });
+    expect(now.stdout).not.toContain('No summary');
+    expect(newest(repo)).toContain('Note.');
+    expect(now.stdout).toContain('Still running, and not in this save when it finishes:\n- Subagent "Audit the parser"');
+    expect(newest(repo)).toContain('## Still running when saved\n- Subagent "Audit the parser"');
+  });
+
+  it("carries a parent chat's messages when no save of it is here to hold them", () => {
+    const { repo } = setup([user('go')]);
+    const dir = temp('delulu-fork-');
+    const done = { type: 'user', uuid: 'd', timestamp: at(-39_000), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 's', content: 'delulu saved this session: x' }] } };
+    const parent = [user('KEEP POSTGRES', { timestamp: at(-90_000) }), saveCall('x'), done];
+    write(join(dir, 'aaaaaaaa-1.jsonl'), parent);
+    const fork = write(join(dir, 'bbbbbbbb-2.jsonl'), [{ type: 'mode', timestamp: at(-30_000) }, ...parent, user('carry on')]);
+    run(repo, fork, 'fork', 'Note.');
+    expect(newest(repo, 'messages.md')).toContain('KEEP POSTGRES');
+    run(repo, join(dir, 'aaaaaaaa-1.jsonl'), 'parent', 'Note.');
+    run(repo, fork, 'fork', 'Note.');
+    expect(newest(repo, 'messages.md')).not.toContain('KEEP POSTGRES');
+  });
+
+  it('keeps an address the user typed at the end of a sentence, and hides a key in a branch name', () => {
+    const { repo, log } = setup([user('Send it to dana@corp.com.')]);
+    git(repo, 'checkout', '-q', '-b', `ghp_${'a'.repeat(28)}`);
+    run(repo, log, 'x', 'Note.');
+    expect(newest(repo)).toContain('dana@corp.com');
+    expect(newest(repo)).not.toContain('ghp_');
   });
 });

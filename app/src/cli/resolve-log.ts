@@ -2,7 +2,7 @@
 // under <config>/projects/<slug>/.
 import { closeSync, fstatSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 /** Where Claude Code keeps its state: `CLAUDE_CONFIG_DIR` when set and not blank, else `~/.claude`. */
 export function claudeHome(): string {
@@ -28,6 +28,18 @@ export function projectSlugs(repo: string): string[] {
   return [...new Set([strict, legacy, raw])];
 }
 
+/**
+ * The folder a session belongs to, from its transcript's records. Claude Code files the transcript under
+ * that folder's name, and moves the file when the session moves, so the recorded folder that matches the
+ * file's place is the one. The first recorded folder is where it started, which can be somewhere else.
+ */
+export function sessionFolder(log: string, records: string): string | undefined {
+  const filed = basename(dirname(log));
+  const seen = new Set<string>();
+  for (const m of records.matchAll(/"cwd":("(?:[^"\\]|\\.)*")/g)) { try { seen.add(JSON.parse(m[1]) as string); } catch { /* cut */ } }
+  return [...seen].find((f) => projectSlugs(f).includes(filed)) ?? [...seen][0];
+}
+
 /** Claude Code's own rule: names longer than 200 chars keep a 200-char head plus a path hash. */
 const SLUG_MAX = 200;
 function truncateSlug(slug: string, original: string): string {
@@ -42,10 +54,10 @@ function truncateSlug(slug: string, original: string): string {
  * folder for the launch directory, then for the repo root. Claude Code names the folder after where
  * it was launched, not after the git root.
  */
-export function resolveLog(repo: string, cwdHint?: string): string | null {
+export function resolveLog(repo: string, cwdHint?: string, name = ''): string | null {
   // The session id names the transcript exactly; guessing by mtime can pick another window's session.
   const byId = resolveBySessionId();
-  if (byId) return byId;
+  if (byId !== undefined) return byId;
 
   const candidates = [
     ...(cwdHint ? projectSlugs(cwdHint) : []),
@@ -68,13 +80,13 @@ export function resolveLog(repo: string, cwdHint?: string): string | null {
     // Another window can write last. The session being saved has just asked for the save, so prefer
     // the newest transcript whose end holds that call, and guess by time only when none does.
     const newest = entries.sort((x, y) => y.mtime - x.mtime);
-    return (newest.find((e) => asksToSave(e.p)) ?? newest[0]).p;
+    return ((name ? newest.find((e) => asksToSave(e.p, name)) : undefined) ?? newest.find((e) => asksToSave(e.p)) ?? newest[0]).p;
   }
   return null;
 }
 
-/** True when the end of a transcript holds a /delulu:handoff call: the session that is saving. */
-function asksToSave(file: string): boolean {
+/** True when the end of a transcript holds a /delulu:handoff call, under this name when one is given. */
+function asksToSave(file: string, name = ''): boolean {
   try {
     const fd = openSync(file, 'r');
     try {
@@ -83,6 +95,8 @@ function asksToSave(file: string): boolean {
       const buf = Buffer.alloc(len);
       readSync(fd, buf, 0, len, size - len);
       const tail = buf.toString('utf8');
+      // A save of this name that already reported back is an earlier one, not the one asking now.
+      if (name) return tail.lastIndexOf(`hook/handoff.mjs\\" \\"${name}\\"`) > tail.lastIndexOf('delulu saved this session:');
       return tail.includes('/delulu:handoff') || tail.includes('hook/handoff.mjs');
     } finally { closeSync(fd); }
   } catch { return false; }
@@ -90,11 +104,12 @@ function asksToSave(file: string): boolean {
 
 /**
  * The transcript named by CLAUDE_CODE_SESSION_ID, searched in every project folder: a linked worktree
- * keeps its transcript in the original project's folder.
+ * keeps its transcript in the original project's folder. Null when it is named and missing: another
+ * session's transcript is never a stand-in. Undefined when none is named.
  */
-function resolveBySessionId(): string | null {
+function resolveBySessionId(): string | null | undefined {
   const id = process.env.CLAUDE_CODE_SESSION_ID;
-  if (!id || !/^[A-Za-z0-9-]{8,}$/.test(id)) return null;
+  if (!id || !/^[A-Za-z0-9-]{8,}$/.test(id)) return undefined;
   const base = projectsDir();
   let dirs: string[];
   try { dirs = readdirSync(base); } catch { return null; }

@@ -102,6 +102,17 @@ function recordCwd(rec: unknown): string | undefined {
   return typeof c === 'string' && c ? c : undefined;
 }
 
+/**
+ * Claude Code also writes records of its own that hold a message with a role, such as the copies of
+ * what it sent to the API. Only these types are turns; a new type is not taken for the user's words.
+ */
+const TURN_TYPES = new Set(['user', 'assistant', 'attachment']);
+function isTurnRecord(rec: unknown): boolean {
+  if (!rec || typeof rec !== 'object') return false;
+  const r = rec as Record<string, unknown>;
+  return !r.message || r.type === undefined || TURN_TYPES.has(String(r.type));
+}
+
 /** A subagent's turn. Its text and tool calls are not the main agent's. */
 function isSidechain(rec: unknown): boolean {
   return !!rec && typeof rec === 'object' && (rec as Record<string, unknown>).isSidechain === true;
@@ -247,8 +258,9 @@ function mergeQueued(events: SessionEvent[], queued: SessionEvent[]): SessionEve
   const add: SessionEvent[] = [];
   for (const q of queued) {
     const key = normText(q.text);
-    if (!key || near(key, q.line)) continue;
-    (seen.get(key) ?? seen.set(key, []).get(key)!).push(q.line);
+    if (!key && !q.images?.length && !q.imagesUnsaved) continue;
+    if (key && near(key, q.line)) continue;
+    if (key) (seen.get(key) ?? seen.set(key, []).get(key)!).push(q.line);
     add.push(q);
   }
   if (!add.length) return events;
@@ -341,6 +353,7 @@ export function parseSessionLog(logPath: string, opts?: { includeSidechain?: boo
       unreadable.push(line);
       return;
     }
+    if (!isTurnRecord(rec)) return;
     if (!keepSidechain && isSidechain(rec)) return;
     const content = assistantContent(rec);
     if (content) {

@@ -1,26 +1,28 @@
-// The handoff the next agent reads: plain names, the parts it needs before its first move first, and
-// depth left on disk: the user's words are verbatim, so the transcript can be searched for them, and a
-// line number is given only where something was left out. Everything is redacted before it is shortened.
+// Two files per save. `handoff.md` is what the next session loads: short, so it always arrives whole.
+// `messages.md` is the record beside it: every message of the user word for word, answers, helpers and
+// commits, searched when needed and never loaded. Everything is redacted before it is shortened.
 import { homedir } from 'node:os';
 import { fullDay } from './dates';
-import { HANDOFF_BYTES } from './limits';
 import { clipText } from './redact';
 import type { Extraction, Helper, Question } from './extract';
+import { savedLine } from './store';
 
 export interface HandoffInput {
   project: string;
+  /** The project's folder, which every save of it is filed under. */
+  root: string;
   /** What the saving agent called this session, already cleaned. Handoffs without one go by their date. */
   name?: string;
   savedAt: Date;
   transcript: string;
-  folder: string;
   ex: Extraction;
   /** The agent's summary, written when saving. Nothing checks it. */
   note?: string;
-  repo: { branch?: string; commit?: string; uncommitted?: number; commits: { sha: string; subject: string }[] };
+  /** Git where the session was working. Missing outside a repo. */
+  repo?: { folder: string; branch?: string; commit?: string; uncommitted?: number; commits: { sha: string; subject: string }[] };
   redact: (t: string) => string;
-  /** Bytes the handoff should fit in. It shrinks in a fixed order to get there. Tests set it low. */
-  budgetBytes?: number;
+  /** Nothing is being saved: a rebuilt handoff has no record or images beside it, and its git is today's. */
+  rebuilt?: true;
 }
 
 const ENDING: Record<NonNullable<Extraction['ended']>['kind'], string> = {
@@ -28,68 +30,99 @@ const ENDING: Record<NonNullable<Extraction['ended']>['kind'], string> = {
 };
 
 const section = (name: string, body: string) => `## ${name}\n${body}`;
+// Control characters (a stray null byte, terminal colour codes) make tools read the file as binary.
+const page = (parts: string[]) => `${parts.filter(Boolean).join('\n\n')}\n`.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '');
 
-/** Fits one read when it can, shrinking in a fixed order; the user's words are never shortened. */
+/** The user's own words that load with the handoff, newest first, as many as the room left allows: a long
+ * session's last few hours, or all of a short one. Longer each when no summary stands in for the rest. */
+const WITH_SUMMARY = { chars: 500, reply: 0 };
+const WITHOUT = { chars: 1200, reply: 4000 };
+const HANDOFF_BYTES = 16_000;
+
+/** However long the summary, the last few messages load too. */
+const LEAST_MESSAGES = 5;
+
+/** What the next session loads. */
 export function renderHandoff(i: HandoffInput): string {
-  const budget = i.budgetBytes ?? HANDOFF_BYTES;
-  let out = '';
-  for (let level = 0; level <= 3; level++) {
-    out = compose(i, level);
-    if (Buffer.byteLength(out) <= budget) break;
+  const { ex, redact } = i;
+  const note = i.note?.trim();
+  const parts = [topLines(i), section("Last agent's summary (not checked, so confirm anything it calls done, committed or pushed with git)", note ? nest(redact(note)) : 'No summary was written when this was saved.')];
+  const running = [...unfinished(ex, redact), ...ex.scheduled.map((s) => `- Scheduled: ${redact(s.what)}`)];
+  if (running.length) parts.push(section('Still running when saved', running.join('\n')));
+  if (i.repo) parts.push(section(i.rebuilt ? 'Repo now' : 'Repo when saved', repoPart(i, i.repo, 0)));
+  const show = note ? WITH_SUMMARY : WITHOUT;
+  const last = lastExchange(ex, redact, show.reply);
+  if (last) parts.push(section('Last exchange', last));
+  const said = messageLines(i.rebuilt ? { ...ex, turns: ex.turns.map((t) => (t.kind === 'said' && t.images ? { ...t, images: undefined, imagesUnsaved: t.images.length } : t)) } : ex, redact, false);
+  const shown: string[] = [];
+  let room = HANDOFF_BYTES - parts.reduce((n, p) => n + Buffer.byteLength(p), 0);
+  for (const m of said) {
+    const cut = clipText(m, show.chars, (t) => t);
+    room -= Buffer.byteLength(cut) + 2;
+    if (room < 0 && shown.length >= LEAST_MESSAGES) break;
+    shown.push(cut);
   }
-  return out;
+  const left = said.length - shown.length;
+  if (shown.length) parts.push(section("The user's last messages, newest first", `${shown.join('\n\n')}${left > 0 ? `\n\n(${left} earlier ${left === 1 ? 'one is' : 'ones are'} in ${i.rebuilt ? 'the transcript' : 'messages.md'})` : ''}`));
+  return page(parts);
 }
 
-/** Level 1: older picks keep their question only in short. 2: report excerpts go. 3: a long last reply is cut. */
-function compose(i: HandoffInput, level: number): string {
+/** The whole record, for looking things up. */
+export function renderRecord(i: HandoffInput): string {
   const { ex, redact } = i;
-  const top = [`# ${i.name ? `${i.name} · ` : ''}${i.project} handoff · saved ${fullDay(i.savedAt)}`, `Transcript: ${i.transcript} (the whole session: look here for anything this handoff leaves out)`];
+  return page([topLines(i), i.repo ? section('Repo when saved', repoPart(i, i.repo, i.repo.commits.length)) : '',
+    section('Subagents and background tasks', helperLines(ex, redact) || 'None.'),
+    section("The user's messages, newest first", messageLines(ex, redact, true).join('\n\n') || 'None.'),
+    section('What the agent told the user, newest first', agentLines(ex, redact) || 'None.')]);
+}
+
+/** The agent's own replies, which hold what the user never typed: what was found, built and shipped. Its
+ * one-line remarks between steps are left out. */
+function agentLines(ex: Extraction, redact: (t: string) => string): string {
+  return [...ex.replies].reverse().filter((r) => r.text.length > 200).map((r) => `- ${indent(redact(r.text))}`).join('\n\n');
+}
+
+function topLines(i: HandoffInput): string {
+  const { ex, redact } = i;
+  const top = [`# ${i.name ? `${i.name} · ` : ''}${i.project} handoff · saved ${fullDay(i.savedAt)}`, `Transcript: ${i.transcript} (the whole session, while Claude Code keeps it)`, savedLine(i.savedAt), `Project: ${i.root}`];
   if (ex.copied) top.push('This chat was reopened from an earlier one. What came before that one was saved is in its own handoff, not repeated here.');
   if (ex.ended) top.push(`The session ended ${ENDING[ex.ended.kind]}: ${redact(ex.ended.text).replace(/:\s*$/, '')}`);
-  if (ex.unplaced.length) top.push(`delulu could not read ${ex.unplaced.length} entr${ex.unplaced.length === 1 ? 'y' : 'ies'} of the transcript (line${ex.unplaced.length === 1 ? '' : 's'} ${ex.unplaced.join(', ')}); a message may be missing there.`);
-
-  const parts = [top.join('\n'), section("Last agent's summary (not checked, so confirm anything it calls done, committed or pushed with git)", i.note?.trim() ? nest(redact(i.note.trim())) : 'No summary was written when this was saved.')];
-  parts.push(section('Repo when saved', repoPart(i)));
-  const last = lastExchange(ex, redact, level);
-  if (last) parts.push(section('Last exchange', last));
-  const helpers = helperLines(ex, redact, level);
-  if (helpers) parts.push(section('Subagents and background tasks', helpers));
-  const said = messageLines(ex, redact, i.folder, level);
-  if (said) parts.push(section("The user's messages, newest first", said));
-  // Control characters (a stray null byte, terminal colour codes) make tools read the file as binary.
-  return `${parts.join('\n\n')}\n`.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '');
+  const lost = [...ex.unplaced, ...ex.unreadable].sort((a, b) => a - b);
+  if (lost.length) top.push(`delulu could not read ${lost.length} entr${lost.length === 1 ? 'y' : 'ies'} of the transcript (line${lost.length === 1 ? '' : 's'} ${lost.slice(0, 20).join(', ')}${lost.length > 20 ? ', …' : ''}); a message may be missing there.`);
+  return top.join('\n');
 }
 
-function repoPart(i: HandoffInput): string {
-  const r = i.repo;
+function repoPart(i: HandoffInput, r: NonNullable<HandoffInput['repo']>, listed: number): string {
   const dirty = r.uncommitted === undefined ? 'uncommitted files unknown' : r.uncommitted === 0 ? 'no uncommitted files'
     : `${r.uncommitted} uncommitted file${r.uncommitted === 1 ? '' : 's'}`;
-  const lines = [`Branch \`${r.branch ?? 'unknown'}\` at \`${r.commit ?? 'unknown'}\`, ${dirty}`];
-  if (r.commits.length) lines.push('Commits this session:', ...r.commits.map((c) => `- \`${c.sha}\` ${i.redact(c.subject)}`));
+  const lines = [`Branch \`${i.redact(r.branch ?? 'unknown')}\` at \`${r.commit ?? 'unknown'}\`, ${dirty}`];
+  if (r.folder !== i.root) lines.push(`In: ${r.folder}`);
+  if (listed) lines.push('Commits this session:', ...r.commits.slice(0, listed).map((c) => `- \`${c.sha}\` ${i.redact(c.subject)}`));
+  else if (r.commits.length) lines.push(`${r.commits.length}${r.commits.length === 50 ? ' or more' : ''} commit${r.commits.length === 1 ? '' : 's'} this session, the last: ${i.redact(r.commits[0].subject)}`);
   for (const pr of i.ex.prs) lines.push(`Pull request #${pr.number} in ${pr.repo}: ${pr.url}`);
   return lines.join('\n');
 }
 
-/** The agent's last reply before the save, whole, and anything the user typed after the save command. */
-function lastExchange(ex: Extraction, redact: (t: string) => string, level: number): string {
+/** The agent's last reply before the save, and anything the user typed after the save command. A
+ * summary covers the reply, so then it is left out. */
+function lastExchange(ex: Extraction, redact: (t: string) => string, chars: number): string {
   // A save can span several records: the command or skill, then the capture call. It begins at the
   // first of them after the user's last message; what the agent says while saving is not the exchange.
   const lastSave = ex.saves.at(-1) ?? Infinity;
-  const spoke = Math.max(0, ...ex.turns.filter((t) => t.kind === 'said' && t.line < lastSave && !t.text.startsWith('/delulu:handoff')).map((t) => t.line));
+  const spoke = ex.turns.filter((t) => t.kind === 'said' && t.line < lastSave && !t.text.startsWith('/delulu:handoff')).reduce((m, t) => Math.max(m, t.line), 0);
   const save = Math.min(lastSave, ...ex.saves.filter((l) => l > spoke));
   const reply = ex.replies.filter((r) => r.line < save).at(-1);
   const command = ex.turns.find((t) => t.kind === 'said' && t.line === save && t.text.startsWith('/delulu:handoff'));
   const added = command?.kind === 'said' ? command.text.replace(/^\/delulu:handoff\s*/, '') : '';
   const lines: string[] = [];
-  if (reply) {
-    const text = level >= 3 ? clipText(reply.text, 1500, redact) : redact(reply.text);
-    lines.push(`The agent's last reply:\n${nest(text)}${level >= 3 && text.endsWith('…') ? ` (the rest is at line ${reply.line} of the transcript)` : ''}`);
+  if (reply && chars) {
+    const text = clipText(reply.text, chars, redact);
+    lines.push(`The agent's last reply:\n${nest(text)}${text.endsWith('…') ? ` (the rest is at line ${reply.line} of the transcript)` : ''}`);
   }
   if (added) lines.push(`When saving, the user added: ${redact(added)}`);
   return lines.join('\n\n');
 }
 
-const RECENT_ANSWERS = 20;
 const RECOMMENDED = /\s*\(Recommended\)\s*$/i;
 const OUTCOME: Record<Exclude<Question['answer']['outcome'], 'answered'>, string> = {
   'app-closed': 'the app closed before an answer', declined: 'declined to answer', unanswered: 'closed without answering',
@@ -134,7 +167,7 @@ function firstRealLine(report: string): string {
 
 /** One line per helper, retries of the same one folded into their final outcome. A same-named helper
  * that finished or is still running is its own line, not a retry: its report or state still matters. */
-function helperLines(ex: Extraction, redact: (t: string) => string, level: number): string {
+function helperLines(ex: Extraction, redact: (t: string) => string): string {
   // One line per helper: its own words can run over several lines, and a heading in them would read as a section.
   const clip = (t: string, n: number) => clipText(t.replace(/\s+/g, ' ').trim(), n, redact);
   const groups: Helper[][] = [];
@@ -155,7 +188,7 @@ function helperLines(ex: Extraction, redact: (t: string) => string, level: numbe
     if (h.how && h.ended !== 'finished' && h.ended !== 'running') line += ` (${clip(h.how, 200)})`;
     if (earlier.length) line += ` (after ${earlier.length} ${earlier.every((e) => e.ended === 'failed') ? 'failed' : 'earlier'} tr${earlier.length === 1 ? 'y' : 'ies'})`;
     const first = h.report ? firstRealLine(h.report) : '';
-    if (first && level < 2) line += `. Report starts: "${clip(first, 150)}"`;
+    if (first) line += `. Report starts: "${clip(first, 150)}"`;
     if (h.lastWords) line += ` · last words: "${clip(h.lastWords, 300)}"`;
     if (h.files?.length) line += ` · changed: ${h.files.slice(0, 5).map(redact).join(', ')}${h.files.length > 5 ? ` (+${h.files.length - 5} more)` : ''}`;
     if (h.branch) line += ` · worked on branch \`${h.branch}\``;
@@ -165,6 +198,11 @@ function helperLines(ex: Extraction, redact: (t: string) => string, level: numbe
   });
   for (const s of ex.scheduled) out.push(`- Still scheduled: ${redact(s.what)}`);
   return out.join('\n');
+}
+
+/** Helpers and commands still going when the session saved: they finish without this handoff knowing. */
+export function unfinished(ex: Extraction, redact: (t: string) => string): string[] {
+  return ex.helpers.filter((h) => h.ended === 'running').map((h) => `- ${KIND[h.kind]} "${clipText(h.what.replace(/\s+/g, ' '), 160, redact)}"${h.transcript ? ` · transcript: ${h.transcript.replace(homedir(), '~')}` : ''}`);
 }
 
 /** Where each image the user sent is saved beside the handoff, numbered in the order they were sent. */
@@ -193,36 +231,27 @@ function nest(text: string): string {
   return lines.map(({ l, level }) => (level && shift ? `${'#'.repeat(Math.min(6, level + shift) - level)}${l}` : l)).join('\n');
 }
 
-/** Where the images the user sent with one message are saved: names only, and their folder once. */
-const imagesAt = (names: string[], folder: string) => `${names.join(', ')} (in .delulu-handoff/${folder}/images/)`;
-
-/** Everything the user did, newest first. Their words are never shortened. */
-function messageLines(ex: Extraction, redact: (t: string) => string, folder: string, level: number): string {
+/** Everything the user did, newest first. Their words are never shortened here. */
+function messageLines(ex: Extraction, redact: (t: string) => string, whole: boolean): string[] {
   const out: string[] = [];
   const images = imageFiles(ex);
-  let shown = 0;
+  const at = (names: string[]) => names.map((n) => `images/${n}`).join(', ');
   for (const t of [...ex.turns].reverse()) {
     if (t.kind === 'said') {
-      if (t.text.startsWith('/delulu:handoff')) continue;
-      const sent = t.how === 'queued' ? '(sent while the agent worked) ' : '';
-      const body = t.pasted ? `pasted ${t.pasted.text.split('\n').length} lines from ${t.pasted.source} (not copied here; it is at line ${t.line} of the transcript), then wrote: ${t.typed ?? ''}` : t.text;
+      const saving = t.text.match(/^\/delulu:handoff\s*([\s\S]*)$/);
+      if (saving && !saving[1].trim()) continue;
+      const sent = saving ? '(when saving) ' : t.how === 'queued' ? '(sent while the agent worked) ' : '';
+      const body = saving ? saving[1] : t.pasted ? `pasted ${t.pasted.text.split('\n').length} lines from ${t.pasted.source}${whole ? '' : ' (in messages.md)'}, then wrote: ${t.typed ?? ''}${whole ? `\n${t.pasted.text.replace(/^/gm, '> ')}` : ''}` : t.text;
       const files = images.get(t.line) ?? [];
+      if (!body.trim() && !files.length && t.imagesUnsaved) { out.push(`- ${sent}Sent ${t.imagesUnsaved === 1 ? 'an image' : `${t.imagesUnsaved} images`}`); continue; }
       // A message that is only an image says so, instead of an empty line with a path after it.
-      if (!body.trim() && files.length) { out.push(`- ${sent}Sent ${files.length === 1 ? 'an image' : `${files.length} images`}: ${imagesAt(files, folder)}`); continue; }
-      out.push(`- ${sent}${indent(redact(body))}${t.maybeApp ? " (may be the app's retry button)" : ''}${files.length ? `\n  ${files.length === 1 ? 'Image' : 'Images'}: ${imagesAt(files, folder)}` : ''}`);
+      if (!body.trim() && files.length) { out.push(`- ${sent}Sent ${files.length === 1 ? 'an image' : `${files.length} images`}: ${at(files)}`); continue; }
+      out.push(`- ${sent}${indent(redact(body))}${t.maybeApp ? " (may be the app's retry button)" : ''}${files.length ? `\n  ${files.length === 1 ? 'Image' : 'Images'}: ${at(files)}` : ''}`);
     } else if (t.kind === 'asked') {
-      for (const q of [...t.questions].reverse()) {
-        // Past the newest answers, a plain pick keeps its question in short: a pick answers only its question.
-        const a = q.answer;
-        const pick = a.outcome === 'answered' && a.items.length === 1 && a.items[0].picked ? a.items[0].text : '';
-        if (level >= 1 && shown++ >= RECENT_ANSWERS && pick) {
-          const label = pick.replace(RECOMMENDED, '');
-          out.push(`- Asked: "${clipText(q.question, 90, redact)}"\n  The user ${label !== pick ? `took the agent's recommendation "${redact(label)}"` : `picked "${redact(label)}"`}`);
-        } else out.push(`- Asked: "${indent(redact(q.question))}"\n  ${indent(answerText(q, redact))}`);
-      }
+      for (const q of [...t.questions].reverse()) out.push(`- Asked: "${indent(redact(q.question))}"\n  ${indent(answerText(q, redact))}`);
     } else if (t.kind === 'stopped') out.push(`- ${t.appClosed ? 'The app closed while the agent was working' : 'Stopped the agent'}`);
     else if (t.kind === 'refused') out.push(`- Turned down ${t.tool}${t.what.trim() ? `: ${redact(t.what)}` : ''}`);
-    else out.push(`- Another session ("${t.from}") sent this, not the user: ${indent(redact(t.text))}`);
+    else if (whole) out.push(`- Another session ("${t.from}") sent this, not the user: ${indent(redact(t.text))}`);
   }
-  return out.join('\n\n');
+  return out;
 }

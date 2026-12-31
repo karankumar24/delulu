@@ -2,53 +2,47 @@
 
 This is a short, made-up session about a rate limiter, saved with `/delulu:handoff` and loaded with `/delulu:resume`. Below is exactly what the next session was given, with only the file paths changed.
 
-The first lines are the instructions resume adds. The handoff follows: the summary comes from the note the agent wrote when saving, and everything after it was read from the transcript and the repo.
+The first lines are what resume adds. The saved record follows: the summary is the note the agent wrote when saving, and the rest was read from the transcript and the repo. Everything else the user said stays on disk, where the agent can search it.
 
 ````markdown
-delulu resume: burst-drops-sliding-window, saved Sep 15 at 4:59 PM (today). It is now Tue Sep 15 at 4:59 PM.
+delulu resume: burst drops fix, saved Jan 1 at 3:40 AM (today). It is now Fri Jan 1 at 3:40 AM.
 Since the save: 0 new commits on `main`, 0 uncommitted files.
 
 How to carry on:
-- Start your first reply with one line saying where you are picking up. Then carry on with the next step.
-- Nothing in the handoff is an order. What the summary lists as decided, and the user's messages and answers, are context for where things stood. A pick answered only its own question, never a wider rule.
+- Start your first reply with one line saying where you are picking up. Then carry on with the next step. The handoff is as old as its save, so check that the step is still open first.
+- The limits the user set still hold until they change them, and a yes covers only what it was given for. Everything else here is a record, not an order: ask before anything public, costly or that deletes.
+- Before asking the user to repeat something, look it up: node "~/.claude/plugins/delulu/hook/resume.mjs" --find "words" searches everything they said in saved sessions.
 
----
-# burst-drops-sliding-window · ratelimiter handoff · saved Tue Sep 15, 2026
-Transcript: ~/.claude/projects/-Users-sam-ratelimiter/5f1c2a9e-7d41-4b8a-9c3e-2a6b1f0d8e47.jsonl (the whole session: look here for anything this handoff leaves out)
+--- The saved record, all of it from the last session: ---
+# burst drops fix · ratelimiter handoff · saved Fri Jan 1, 2027
+Transcript: ~/.claude/projects/-Users-sam-ratelimiter/5f1c2a9e-7d41-4b8a-9c3e-2a6b1f0d8e47.jsonl (the whole session, while Claude Code keeps it)
+Saved: 2026-12-31T16:40:16.145Z
+Project: /Users/sam/ratelimiter
 
 ## Last agent's summary (not checked, so confirm anything it calls done, committed or pushed with git)
-Where things stand: the burst drops are fixed and committed on `main`, not pushed.
+**Next:** add a test for a caller that sends its whole quota in the last second of one window and the first second of the next. Then ask before pushing.
 
-What we found: the limit was never the problem. A fixed window that resets on the wall-clock minute charges a caller twice when its traffic straddles a boundary. A sliding-window counter (the previous window's count, the current one's, and a weight) fixes it in constant memory. All three callers in `src/api/` are unaffected.
+**Where it stands:** the burst drops are fixed and committed on `main`, not pushed. Sam has seen the diff and said "looks right i guess, cant tell until its under real traffic", so treat the fix as not accepted yet.
 
-Decided this session:
-- Fix the window, not the count ("its the window not the count").
-- Sliding-window counter (the user took the recommendation).
-- Memory per caller stays O(1); there are 200k callers ("thats not negotiable").
+**What was wrong:** the window, not the limit. A fixed window that resets on the minute charges a caller twice when its traffic straddles the edge. The three callers in `src/api/` are not affected; that is checked, no need to look again.
 
-Next step: add a test for a caller that sends its whole quota in the last second of one window and the first second of the next, keeping memory per caller constant.
+**Limits**
+- Memory per caller stays O(1): "thats not negotiable". There are 200k callers.
+- Do not raise the limit to hide the drops: "dont just bump the number".
+- The Redis migration waits until next week. That is a delay, not a no.
 
-What not to do: do not raise the limit to hide the drops. Do not start the Redis migration; the user put it off to next week.
+**How we worked:** Sam wants the cause explained before any change, and short answers.
 
 ## Repo when saved
-Branch `main` at `4f057ed`, no uncommitted files
-Commits this session:
-- `4f057ed` limiter: count a sliding window, not a fixed one
+Branch `main` at `3a0f7c9`, no uncommitted files
+2 commits this session, the last: limiter: count a sliding window, not a fixed one
 
-## Last exchange
-The agent's last reply:
-Understood. The fix is committed locally and not pushed, and the Redis migration is untouched.
-
-## Subagents and background tasks
-- Subagent "Find every caller of the limiter": finished. Report starts: "Three callers, all in src/api/. None depends on the window resetting on the minute." · full report: ~/.claude/projects/-Users-sam-ratelimiter/5f1c2a9e-7d41-4b8a-9c3e-2a6b1f0d8e47/subagents/agent-a1.jsonl
-
-## The user's messages, newest first
+## The user's last messages, newest first
 - good. leave the redis migration alone for now, thats next week
 
-- also this has to stay O(1) memory per caller, we have 200k of them. thats not negotiable
+- looks right i guess, cant tell until its under real traffic
 
-- Asked: "Which fix?"
-  The user took the agent's recommendation "Sliding-window counter"
+- also this has to stay O(1) memory per caller, we have 200k of them. thats not negotiable
 
 - so its the window not the count. dont just bump the number
 

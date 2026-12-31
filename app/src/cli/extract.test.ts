@@ -72,7 +72,7 @@ describe('extractSession: your messages', () => {
       typed('<bash-input>gh repo delete x --yes</bash-input><bash-stdout>HTTP 403: Must have admin rights</bash-stdout><bash-stderr></bash-stderr>'),
     ]);
     expect(extractSession(log).turns.map((t) => t.kind === 'said' && t.text))
-      .toEqual(['look at this\n\nHTTP 403 from the API\n\nwhy?', '! gh repo delete x --yes']);
+      .toEqual(['look at this\n\nPasted, not typed:\n> HTTP 403 from the API\n\nwhy?', '! gh repo delete x --yes']);
   });
 
   it('carries a message typed while the agent was working', () => {

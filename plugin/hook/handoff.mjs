@@ -1,11 +1,15 @@
 // src/cli/save.ts
-import { chmodSync, existsSync as existsSync4, lstatSync, mkdirSync, readdirSync as readdirSync3, readFileSync as readFileSync4, rmSync, statSync as statSync3, writeFileSync as writeFileSync2 } from "node:fs";
-import { basename as basename3, dirname as dirname2, join as join5 } from "node:path";
-import { homedir as homedir4 } from "node:os";
+import { chmodSync, existsSync as existsSync4, mkdirSync, mkdtempSync, readFileSync as readFileSync5, realpathSync as realpathSync3, renameSync, rmdirSync, rmSync, statSync as statSync3, writeFileSync } from "node:fs";
+import { basename as basename6, dirname as dirname4, join as join7 } from "node:path";
+
+// src/transcript/repo-key.ts
+import { execFileSync as execFileSync2 } from "node:child_process";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, join as join2 } from "node:path";
 
 // src/transcript/git.ts
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 var REPO_LOCATION_VARS = [
   "GIT_DIR",
@@ -62,25 +66,8 @@ function onlyDeluluLine(repo, untracked) {
   removed = removed.filter((r) => !moved.includes(r));
   return !removed.length && added.length > 0 && added.every((r) => /^\.delulu-handoff\/?\s*$/.test(r));
 }
-function keepOutOfGit(repo) {
-  if (git(repo, ["rev-parse", "--git-dir"]) === void 0) return "This folder is not a git repository, so nothing keeps .delulu-handoff/ out of copies of it.";
-  const file = join(repo, ".gitignore");
-  const current = existsSync(file) ? readFileSync(file, "utf8") : "";
-  if (/^[ \t]*\.delulu-handoff\/?[ \t\r]*$/m.test(current)) return "";
-  try {
-    writeFileSync(file, `${current && !current.endsWith("\n") ? `${current}
-` : current}.delulu-handoff/
-`);
-    return "Added .delulu-handoff/ to .gitignore.";
-  } catch {
-    return "Could not add .delulu-handoff/ to .gitignore; add it before committing.";
-  }
-}
 
 // src/transcript/repo-key.ts
-import { execFileSync as execFileSync2 } from "node:child_process";
-import { existsSync as existsSync2, realpathSync, statSync } from "node:fs";
-import { basename, dirname, join as join2 } from "node:path";
 function repoKey(dir) {
   try {
     const top = execFileSync2("git", ["rev-parse", "--show-toplevel"], {
@@ -96,6 +83,17 @@ function repoKey(dir) {
   const here = realpathSync(dir);
   return discoverRoot(here) ?? here;
 }
+function checkouts(repo) {
+  const listed = (git(repo, ["worktree", "list", "--porcelain"]) ?? "").split("\n").filter((l) => l.startsWith("worktree ")).map((l) => {
+    const p = l.slice("worktree ".length);
+    try {
+      return realpathSync(p);
+    } catch {
+      return p;
+    }
+  });
+  return [.../* @__PURE__ */ new Set([repo, ...listed])];
+}
 function discoverRoot(from) {
   let dir = from;
   let dev;
@@ -105,8 +103,8 @@ function discoverRoot(from) {
     return void 0;
   }
   for (; ; ) {
-    if (existsSync2(join2(dir, ".git"))) return dir;
-    if (existsSync2(join2(dir, "HEAD")) && existsSync2(join2(dir, "objects")) && existsSync2(join2(dir, "refs"))) {
+    if (existsSync(join2(dir, ".git"))) return dir;
+    if (existsSync(join2(dir, "HEAD")) && existsSync(join2(dir, "objects")) && existsSync(join2(dir, "refs"))) {
       return basename(dir) === ".git" ? dirname(dir) : dir;
     }
     const parent = dirname(dir);
@@ -118,6 +116,29 @@ function discoverRoot(from) {
     }
     dir = parent;
   }
+}
+
+// src/cli/dates.ts
+var STAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})(?:-\d+)?$/;
+var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+var clock = (d) => `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")} ${d.getHours() < 12 ? "AM" : "PM"}`;
+var fullDay = (d) => `${DAYS[d.getDay()]} ${MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
+function stampWhen(stamp2, now) {
+  const m = STAMP.exec(stamp2);
+  if (!m) return null;
+  const [y, mo, d, h, mi, s] = m.slice(1, 7).map(Number);
+  const when = new Date(y, mo - 1, d, h, mi, s);
+  if (when.getFullYear() !== y || when.getMonth() !== mo - 1 || when.getDate() !== d || when.getHours() !== h || when.getMinutes() !== mi) return null;
+  const day = `${MONTHS[mo - 1]} ${d}${y === now.getFullYear() ? "" : ` ${y}`}`;
+  const midnight = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((midnight(now) - midnight(when)) / 864e5);
+  const age = days <= 0 ? "today" : days === 1 ? "yesterday" : `${days} days ago`;
+  return { day, age, time: clock(when) };
+}
+function handoffLabel(stamp2, now) {
+  const when = stampWhen(stamp2, now);
+  return when ? `${when.day} handoff` : stamp2;
 }
 
 // src/cli/entry.ts
@@ -133,12 +154,176 @@ function isProgram(moduleUrl) {
   }
 }
 
+// src/cli/limits.ts
+var NOTE_BYTES = 15e3;
+var ERROR_CHARS = 600;
+var ROWS = 12;
+
+// src/cli/name.ts
+function handoffName(raw) {
+  return Array.from(nameWords(raw).split(" ").slice(0, 3).join(" ")).slice(0, 40).join("").trim();
+}
+function nameWords(raw) {
+  return raw.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+function nameInTitle(text) {
+  return text.match(/^# (.+?) · .* handoff · saved /m)?.[1];
+}
+
+// src/cli/redact.ts
+var SECRETS = new RegExp([
+  "\\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}",
+  "\\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}",
+  "\\bsk_[A-Za-z0-9]{24,}",
+  "\\b(?:sbp|npg|mhk|mhk_live|mhk_test)_[A-Za-z0-9]{16,}",
+  "\\bglpat-[A-Za-z0-9_-]{16,}",
+  "\\bhf_[A-Za-z0-9]{20,}",
+  "\\bSG\\.[A-Za-z0-9_-]{16,}\\.[A-Za-z0-9_-]{16,}",
+  "\\bGOCSPX-[A-Za-z0-9_-]{16,}",
+  "\\bsb_secret_[A-Za-z0-9_-]{16,}",
+  "\\bgh[pousr]_[A-Za-z0-9]{20,}",
+  "\\bgithub_pat_[A-Za-z0-9_]{20,}",
+  "\\bxox[abprs]-[A-Za-z0-9-]{10,}",
+  "\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b",
+  "\\bAIza[A-Za-z0-9_-]{30,}",
+  "\\bya29\\.[A-Za-z0-9_-]{20,}",
+  "https://(?:hooks\\.slack\\.com/services|discord(?:app)?\\.com/api/webhooks)/[A-Za-z0-9/_-]+",
+  // A long name_token mixing case and digits, except id prefixes that are not secrets.
+  "\\b(?!(?:req|trig|cse|dpl|env|msg|toolu)_)[A-Za-z][A-Za-z0-9]{2,40}_(?=[A-Za-z0-9]{0,200}?[0-9])(?=[A-Za-z0-9]{0,200}?[a-z])(?=[A-Za-z0-9]{0,200}?[A-Z])[A-Za-z0-9]{24,}\\b",
+  "\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}",
+  "Bearer\\s+[A-Za-z0-9._~+/=-]{20,}",
+  "Basic\\s+(?=[A-Za-z0-9+/]*[0-9])[A-Za-z0-9+/]{16,}={0,2}",
+  "-----BEGIN[A-Z ]*PRIVATE KEY-----(?:[\\s\\S]*?-----END[A-Z ]*PRIVATE KEY-----)?",
+  "\\b[a-zA-Z][a-zA-Z0-9+.-]{0,30}://[^\\s:@/]{0,200}:[^\\s/]{4,500}@"
+].join("|"), "g");
+var ASSIGNED = /(?:\b[A-Za-z0-9_]{0,60})?(?:PASSWORD|PASSWD|SECRET|TOKEN|CREDENTIAL|_KEY|API[-_ ]?KEY)[A-Za-z0-9_]{0,60}\s{0,9}[=:]\s{0,9}(?=[^\s,]{0,200}?[A-Za-z])(?=[^\s,]{0,200}?[0-9])[^\s,]{12,}/gi;
+var ASSIGNED_PASSWORD = /(?:\b[A-Za-z0-9_]{0,60})?(?:PASSWORD|PASSWD|SECRET)[A-Za-z0-9_]{0,60}\s{0,9}=\s{0,9}[^\s,]{8,}/gi;
+var QUOTED = /(?:\b[A-Za-z0-9_]{0,60})?(?:PASSWORD|PASSWD|SECRET|TOKEN|CREDENTIAL|_KEY|API[-_ ]?KEY)[A-Za-z0-9_]{0,60}["']?\s{0,9}[=:]\s{0,9}(?:"[^"\n]{8,}"|'[^'\n]{8,}')/gi;
+var TOLD = /\b(?:password|passwd|passcode)\s{0,3}(?::|is)\s{0,3}(?=[^\s,]{0,60}?[0-9])[^\s,]{6,60}/gi;
+var EMAIL = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,128}@[A-Za-z0-9.-]{1,255}\.([A-Za-z]{2,24})\b/g;
+var FILE_EXT = /* @__PURE__ */ new Set(["ts", "tsx", "js", "jsx", "mjs", "cjs", "json", "md", "py", "css", "html", "yml", "yaml", "sh"]);
+function makeRedactor(o = {}) {
+  const keep = new Set([o.ownEmail ?? "", ...o.typedEmails ?? []].map((e) => e.trim().toLowerCase()).filter(Boolean));
+  return (t) => t.replace(SECRETS, "[redacted-secret]").replace(QUOTED, "[redacted-secret]").replace(ASSIGNED, "[redacted-secret]").replace(ASSIGNED_PASSWORD, "[redacted-secret]").replace(TOLD, "[redacted-secret]").replace(EMAIL, (m, tld, at, all) => keep.has(m.toLowerCase()) || FILE_EXT.has(tld.toLowerCase()) || all[at - 1] === "/" ? m : "[redacted-email]");
+}
+function clipText(t, n, redact) {
+  const chars = Array.from(redact(t));
+  return chars.length <= n ? chars.join("") : `${chars.slice(0, n - 1).join("")}\u2026`;
+}
+
+// src/cli/resolve-log.ts
+import { closeSync, fstatSync, openSync, readdirSync, readSync, statSync as statSync2 } from "node:fs";
+import { homedir } from "node:os";
+import { basename as basename2, dirname as dirname2, join as join3 } from "node:path";
+function claudeHome() {
+  const v = process.env.CLAUDE_CONFIG_DIR?.trim();
+  return v ? v : join3(homedir(), ".claude");
+}
+function projectsDir() {
+  return join3(claudeHome(), "projects");
+}
+function projectSlugs(repo) {
+  const nfc = repo.normalize("NFC");
+  const strict = truncateSlug(nfc.replace(/[^a-zA-Z0-9]/g, "-"), nfc);
+  const legacy = truncateSlug(nfc.replace(/\//g, "-"), nfc);
+  const raw = repo.replace(/[^a-zA-Z0-9]/g, "-");
+  return [.../* @__PURE__ */ new Set([strict, legacy, raw])];
+}
+function sessionFolder(log, records) {
+  const filed = basename2(dirname2(log));
+  const seen = /* @__PURE__ */ new Set();
+  for (const m of records.matchAll(/"cwd":("(?:[^"\\]|\\.)*")/g)) {
+    try {
+      seen.add(JSON.parse(m[1]));
+    } catch {
+    }
+  }
+  return [...seen].find((f) => projectSlugs(f).includes(filed)) ?? [...seen][0];
+}
+var SLUG_MAX = 200;
+function truncateSlug(slug, original) {
+  if (slug.length <= SLUG_MAX) return slug;
+  let h = 0;
+  for (let i = 0; i < original.length; i++) h = Math.imul(31, h) + original.charCodeAt(i) | 0;
+  return `${slug.slice(0, SLUG_MAX)}-${Math.abs(h).toString(36)}`;
+}
+function resolveLog(repo, cwdHint, name = "") {
+  const byId = resolveBySessionId();
+  if (byId !== void 0) return byId;
+  const candidates = [
+    ...cwdHint ? projectSlugs(cwdHint) : [],
+    ...projectSlugs(repo)
+  ].filter((v, i, a) => a.indexOf(v) === i);
+  for (const slug of candidates) {
+    const dir = join3(projectsDir(), slug);
+    let names;
+    try {
+      names = readdirSync(dir).filter((f) => f.endsWith(".jsonl"));
+    } catch {
+      continue;
+    }
+    const entries = [];
+    for (const f of names) {
+      try {
+        entries.push({ p: join3(dir, f), mtime: statSync2(join3(dir, f)).mtimeMs });
+      } catch {
+      }
+    }
+    if (!entries.length) continue;
+    const newest = entries.sort((x, y) => y.mtime - x.mtime);
+    return ((name ? newest.find((e) => asksToSave(e.p, name)) : void 0) ?? newest.find((e) => asksToSave(e.p)) ?? newest[0]).p;
+  }
+  return null;
+}
+function asksToSave(file, name = "") {
+  try {
+    const fd = openSync(file, "r");
+    try {
+      const size = fstatSync(fd).size;
+      const len = Math.min(size, 256e3);
+      const buf = Buffer.alloc(len);
+      readSync(fd, buf, 0, len, size - len);
+      const tail = buf.toString("utf8");
+      if (name) return tail.lastIndexOf(`hook/handoff.mjs\\" \\"${name}\\"`) > tail.lastIndexOf("delulu saved this session:");
+      return tail.includes("/delulu:handoff") || tail.includes("hook/handoff.mjs");
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+function resolveBySessionId() {
+  const id = process.env.CLAUDE_CODE_SESSION_ID;
+  if (!id || !/^[A-Za-z0-9-]{8,}$/.test(id)) return void 0;
+  const base = projectsDir();
+  let dirs;
+  try {
+    dirs = readdirSync(base);
+  } catch {
+    return null;
+  }
+  for (const d of dirs) {
+    const p = join3(base, d, `${id}.jsonl`);
+    try {
+      if (statSync2(p).isFile()) return p;
+    } catch {
+    }
+  }
+  return null;
+}
+
+// src/cli/session.ts
+import { readdirSync as readdirSync3 } from "node:fs";
+import { homedir as homedir3 } from "node:os";
+import { basename as basename4, dirname as dirname3, join as join5 } from "node:path";
+
 // src/cli/extract.ts
-import { closeSync, existsSync as existsSync3, openSync, readdirSync, readFileSync as readFileSync3, readSync } from "node:fs";
-import { basename as basename2, join as join3, resolve } from "node:path";
+import { closeSync as closeSync2, existsSync as existsSync2, openSync as openSync2, readdirSync as readdirSync2, readFileSync as readFileSync3, readSync as readSync2 } from "node:fs";
+import { basename as basename3, join as join4, resolve } from "node:path";
 
 // src/transcript/files.ts
-import { homedir } from "node:os";
+import { homedir as homedir2 } from "node:os";
 
 // src/transcript/path-shape.ts
 import { win32, posix } from "node:path";
@@ -211,7 +396,7 @@ function mutatedFiles(session) {
     if (ev.toolUseId && outcome.get(ev.toolUseId) === false) continue;
     const p = mutatingToolPath(ev.toolInput ?? {});
     if (!p) continue;
-    const abs = absolutePath(p, ev.cwd, homedir()) ?? p;
+    const abs = absolutePath(p, ev.cwd, homedir2()) ?? p;
     const key = sameFileKey(abs);
     if (!seen.has(key)) seen.set(key, abs);
   }
@@ -274,6 +459,12 @@ function recordCwd(rec) {
   if (!rec || typeof rec !== "object") return void 0;
   const c = rec.cwd;
   return typeof c === "string" && c ? c : void 0;
+}
+var TURN_TYPES = /* @__PURE__ */ new Set(["user", "assistant", "attachment"]);
+function isTurnRecord(rec) {
+  if (!rec || typeof rec !== "object") return false;
+  const r = rec;
+  return !r.message || r.type === void 0 || TURN_TYPES.has(String(r.type));
 }
 function isSidechain(rec) {
   return !!rec && typeof rec === "object" && rec.isSidechain === true;
@@ -380,8 +571,9 @@ function mergeQueued(events, queued) {
   const add = [];
   for (const q of queued) {
     const key = normText(q.text);
-    if (!key || near(key, q.line)) continue;
-    (seen.get(key) ?? seen.set(key, []).get(key)).push(q.line);
+    if (!key && !q.images?.length && !q.imagesUnsaved) continue;
+    if (key && near(key, q.line)) continue;
+    if (key) (seen.get(key) ?? seen.set(key, []).get(key)).push(q.line);
     add.push(q);
   }
   if (!add.length) return events;
@@ -451,6 +643,7 @@ function parseSessionLog(logPath, opts) {
       unreadable.push(line);
       return;
     }
+    if (!isTurnRecord(rec)) return;
     if (!keepSidechain && isSidechain(rec)) return;
     const content = assistantContent(rec);
     if (content) {
@@ -496,7 +689,8 @@ var RESTART_NOTICE = /^No completion record was found/i;
 var APP_NOTICES = /* @__PURE__ */ new Set([
   "I hit my usage limit while you were working, but it has reset now. Please continue from where you left off.",
   "My computer went to sleep while you were working. Please continue from where you left off.",
-  "The app was quit while you were working. Please continue from where you left off."
+  "The app was quit while you were working. Please continue from where you left off.",
+  "Something went wrong while you were working. Please continue from where you left off."
 ]);
 var INTERRUPT = /^\[Request interrupted by user/;
 var COMPACT_SUMMARY = /^\s*This session is being continued from a previous conversation/i;
@@ -509,6 +703,7 @@ function extractSession(log, opts = {}) {
   const prs = /* @__PURE__ */ new Map();
   const prLines = /* @__PURE__ */ new Map();
   const relayed = [];
+  const appTurns = /* @__PURE__ */ new Set();
   readFileSync3(log, "utf8").split("\n").forEach((raw, i) => {
     if (!raw.trim()) return;
     let r;
@@ -520,7 +715,7 @@ function extractSession(log, opts = {}) {
     if (!r) return;
     const line = i + 1;
     const shutdown = r.interruptedByShutdown === true;
-    lines[i] = { type: str(r.type) || void 0, uuid: str(r.uuid) || void 0, at: str(r.timestamp) || void 0, shutdown };
+    lines[i] = { session: str(r.sessionId) || void 0, type: str(r.type) || void 0, uuid: str(r.uuid) || void 0, at: str(r.timestamp) || void 0, shutdown };
     if (r.isSidechain === true) return;
     if (r.type === "assistant" || r.type === "user" || r.type === "system" && /^model_refusal/.test(str(r.subtype))) flow.push({ line, rec: r });
     if (r.type === "pr-link" && typeof r.prNumber === "number") {
@@ -528,9 +723,11 @@ function extractSession(log, opts = {}) {
       prLines.set(r.prNumber, line);
     }
     const peer = r.type === "user" && obj(r.origin)?.kind === "peer" ? obj(r.origin) : void 0;
-    if (peer) relayed.push({ kind: "relayed", line, ...str(r.timestamp) ? { at: str(r.timestamp) } : {}, from: str(peer.name) || str(peer.from), text: str(peer.body) });
+    if (peer && !peer.handback && !peer.senderTaskId) relayed.push({ kind: "relayed", line, ...str(r.timestamp) ? { at: str(r.timestamp) } : {}, from: str(peer.name) || str(peer.from), text: str(peer.body) });
     const originKind = obj(r.origin)?.kind;
-    const fromHuman = originKind === void 0 || originKind === "human";
+    const byApp = r.type === "user" && (r.turnOrigin === "host_synthetic" || r.turnOrigin === "scheduled");
+    if (byApp) appTurns.add(line);
+    const fromHuman = !byApp && (originKind === void 0 || originKind === "human");
     if (r.type === "user") {
       const content = obj(r.message)?.content;
       const blocks = Array.isArray(content) ? content.map(obj) : [];
@@ -599,6 +796,10 @@ function extractSession(log, opts = {}) {
     }
     if (ev.kind !== "user") continue;
     before = "";
+    if (appTurns.has(ev.line)) {
+      notices.push({ line: ev.line, text: (ev.text ?? "").trim() });
+      continue;
+    }
     placed.add(ev.line);
     const text = (ev.text ?? "").trim();
     placedText.add(text.replace(/\s+/g, " "));
@@ -638,14 +839,25 @@ function extractSession(log, opts = {}) {
     turns.push({ kind: "said", line: ev.line, ...atOf(ev.line), text: words, how, ...words === "Try again" ? { maybeApp: true } : {}, ...shots, ...pasteOf(words) });
   }
   const unplaced = candidates.filter((c) => !inCopy(c.line) && !placed.has(c.line) && !(c.queued && placedText.has(c.queued.replace(/\s+/g, " ")))).map((c) => c.line);
-  const helpers = helpersOf(log, calls, results, notifications.filter((n) => !inCopy(n.line)));
+  const own = [...lines].reverse().find((l) => l?.session)?.session;
+  const helpers = helpersOf(
+    log,
+    calls,
+    results,
+    notifications.filter((n) => !inCopy(n.line)),
+    (line) => {
+      const s = lines[line - 1]?.session;
+      return !!own && !!s && s !== own;
+    },
+    (line) => (line === Infinity ? [...lines].reverse().find((l) => l?.at)?.at : lines[line - 1]?.at) ?? ""
+  );
   const startedAt = lines.find((l, i) => l?.at && !inCopy(i + 1))?.at;
   const appLines = new Set(flow.filter((f) => obj(f.rec.message)?.model === "<synthetic>").map((f) => f.line));
   let ended = endingOf(flow, inCopy);
   const saves = flow.filter((f) => !inCopy(f.line) && isSave(f.rec)).map((f) => f.line);
   if (ended?.kind === "mid-action") {
     const at = ended.line;
-    const spoke = Math.max(0, ...flow.filter((f) => f.line < at && f.rec.type === "user" && f.rec.isMeta !== true && !obj(f.rec.message)?.content?.some?.((b) => obj(b)?.type === "tool_result") && textOf(obj(f.rec.message)?.content).trim()).map((f) => f.line));
+    const spoke = flow.filter((f) => f.line < at && f.rec.type === "user" && f.rec.isMeta !== true && !obj(f.rec.message)?.content?.some?.((b) => obj(b)?.type === "tool_result") && textOf(obj(f.rec.message)?.content).trim()).reduce((m, f) => Math.max(m, f.line), 0);
     if (saves.some((l) => l > spoke)) ended = void 0;
   }
   const all = [...turns, ...relayed.filter((t) => !inCopy(t.line))].sort((a, b) => a.line - b.line);
@@ -709,7 +921,8 @@ function endingOf(flow, inCopy) {
   return tail;
 }
 function appMarkupOff(t) {
-  return t.replace(/<bash-input>([\s\S]*?)<\/bash-input>(?:<bash-stdout>[\s\S]*?<\/bash-stdout>)?(?:<bash-stderr>[\s\S]*?<\/bash-stderr>)?/g, (_, cmd) => `! ${cmd.trim()}`).replace(/<pasted_content id="([^"]*)">\n?([\s\S]*?)\n?<\/pasted_content id="\1">/g, "$2").trim();
+  return t.replace(/<bash-input>([\s\S]*?)<\/bash-input>(?:\s*<bash-stdout>[\s\S]*?<\/bash-stdout>)?(?:\s*<bash-stderr>[\s\S]*?<\/bash-stderr>)?/g, (_, cmd) => `! ${cmd.trim()}`).replace(/<pasted_content id="([^"]*)">\n?([\s\S]*?)\n?<\/pasted_content id="\1">/g, (_, _id, body) => `Pasted, not typed:
+${body.replace(/^/gm, "> ")}`).trim();
 }
 function pasteOf(words) {
   const head = words.match(/^<!-- attach: (.*?) -->\n/);
@@ -721,18 +934,27 @@ function pasteOf(words) {
   return { pasted: { source: head[1], text: pasted }, typed: rest.slice(i).join("\n").trim() };
 }
 var ENDED = { completed: "finished", failed: "failed", killed: "stopped", stopped: "stopped" };
-function helpersOf(log, calls, results, told) {
+var MOVED = /^Command (?:running in background with ID|was moved to the background \(ID|was manually backgrounded by)/;
+function wakes(call, res, id) {
+  if (!res || res.isError) return false;
+  const result = obj(res.record.toolUseResult);
+  if (call.name === "Agent" || call.name === "Task") return str(result?.agentId) === id;
+  if (call.name !== "SendMessage" || result?.success === false || /final report follows/.test(res.text)) return false;
+  return str(call.input.to) === id || str(obj(result?.pin)?.id) === id || str(result?.resumedAgentId) === id;
+}
+function helpersOf(log, calls, results, told, inherited, at) {
   const out = [];
   const metas = metasOf(log);
   for (const [toolId, call] of calls) {
     const agent = call.name === "Agent" || call.name === "Task";
     const workflow = call.name === "Workflow";
-    if (!agent && !workflow && !(call.name === "Bash" && call.background)) continue;
+    const monitor = call.name === "Monitor";
     const res = results.get(toolId);
+    if (!agent && !workflow && !monitor && !(call.name === "Bash" && (call.background || !!obj(res?.record.toolUseResult)?.backgroundTaskId || MOVED.test(res?.text ?? "")))) continue;
     if (res && REFUSAL.test(res.text)) continue;
     const result = obj(res?.record.toolUseResult);
-    const id = str(result?.agentId) || str(result?.backgroundTaskId) || res?.text.match(/agentId: (\w+)/)?.[1] || res?.text.match(/background with ID: (\w+)/)?.[1] || void 0;
-    const what = str(call.input.description) || str(call.input.command) || str(call.input.name);
+    const id = str(result?.agentId) || str(result?.backgroundTaskId) || str(result?.taskId) || res?.text.match(/agentId: (\w+)/)?.[1] || res?.text.match(/background with ID: (\w+)/)?.[1] || res?.text.match(/^Workflow launched[^\n]*Task ID: (\w+)/)?.[1] || void 0;
+    const what = str(call.input.description) || str(call.input.command) || str(call.input.name) || str(result?.workflowName) || "unnamed";
     const helper = { kind: agent ? "agent" : workflow ? "workflow" : "command", line: call.line, what, ...id ? { id } : {}, ended: "running" };
     if (res?.isError && /^Tool permission request failed|auto mode cannot determine/.test(res.text.trim())) {
       out.push({ ...helper, ended: "not started", how: res.text.trim().split("\n")[0] });
@@ -742,23 +964,35 @@ function helpersOf(log, calls, results, told) {
       out.push({ ...helper, ended: "stopped", how: "Stopped by the user" });
       continue;
     }
-    const async = call.background || result?.isAsync === true || !!result?.backgroundTaskId;
+    if (res?.isError && (call.background || monitor)) {
+      out.push({ ...helper, ended: "failed", how: res.text.trim().split("\n")[0] });
+      continue;
+    }
+    const until = monitor && typeof result?.timeoutMs === "number" ? Date.parse(at(call.line)) + result.timeoutMs : NaN;
+    if (until < Date.parse(at(Infinity))) helper.ended = "finished";
+    const async = call.background || monitor || result?.isAsync === true || !!result?.backgroundTaskId || MOVED.test(res?.text ?? "") || workflow && (/launched|running/.test(str(result?.status)) || /^Workflow (?:launched|running)/.test(res?.text ?? ""));
     if (!async && res) {
       const died = /^Agent terminated early/.test(res.text.trim());
       helper.ended = res.isError || died ? "failed" : "finished";
       if (died) helper.how = res.text.trim().split("\n")[0];
       else if (!res.isError && res.text.trim()) helper.report = res.text.trim();
     }
+    let started = call.line;
+    let over = 0;
+    for (const [otherId, other] of calls) if (id && other.line > call.line && wakes(other, results.get(otherId), id)) started = other.line;
     for (const n of told) {
+      if (n.line < call.line) continue;
       const mine = id && n.taskIds.includes(id) || !!n.toolUseId && n.toolUseId === toolId;
       if (RESTART_NOTICE.test(n.summary)) {
         if ((mine || n.summary.includes(`"${what}"`)) && helper.ended === "running") {
           helper.ended = "no record";
           helper.how = n.summary;
+          over = n.line;
         }
         continue;
       }
       if (!mine) continue;
+      over = n.line;
       const wasFinished = helper.ended === "finished";
       helper.ended = ENDED[n.status ?? ""] ?? "stopped";
       helper.how = n.summary;
@@ -773,15 +1007,25 @@ function helpersOf(log, calls, results, told) {
       if (other.name === "TaskStop" && /Successfully stopped task/.test(got.text) && helper.ended === "running") {
         helper.ended = "stopped";
         helper.how = "Stopped by Claude";
+        over = other.line;
       }
       const output = got.text.match(/<output>([\s\S]*?)<\/output>/)?.[1]?.trim();
-      if (other.name === "TaskOutput" && /<status>completed<\/status>/.test(got.text) && output && helper.ended === "running") {
+      if (other.name === "TaskOutput" && /<status>completed<\/status>/.test(got.text) && helper.ended === "running") {
         helper.ended = "finished";
-        helper.report = output;
+        over = other.line;
+        if (output) helper.report = output;
       }
     }
-    const transcript = agent && id ? join3(log.replace(/\.jsonl$/, ""), "subagents", `agent-${id}.jsonl`) : "";
-    if (transcript && existsSync3(transcript)) {
+    if (helper.ended !== "running" && started > call.line && started > over) {
+      helper.ended = "running";
+      delete helper.how;
+    }
+    if (helper.ended === "running" && inherited(call.line)) {
+      helper.ended = "no record";
+      helper.how = "It belonged to the chat this one was forked from";
+    }
+    const transcript = agent && id ? join4(log.replace(/\.jsonl$/, ""), "subagents", `agent-${id}.jsonl`) : "";
+    if (transcript && existsSync2(transcript)) {
       helper.transcript = transcript;
       if (helper.ended !== "finished") {
         try {
@@ -804,13 +1048,13 @@ function helpersOf(log, calls, results, told) {
 }
 function metasOf(log) {
   const out = /* @__PURE__ */ new Map();
-  const dir = join3(log.replace(/\.jsonl$/, ""), "subagents");
+  const dir = join4(log.replace(/\.jsonl$/, ""), "subagents");
   try {
-    for (const f of readdirSync(dir)) {
+    for (const f of readdirSync2(dir)) {
       const id = f.match(/^agent-(.+)\.meta\.json$/)?.[1];
       if (!id) continue;
       try {
-        const m = obj(JSON.parse(readFileSync3(join3(dir, f), "utf8")));
+        const m = obj(JSON.parse(readFileSync3(join4(dir, f), "utf8")));
         if (m) out.set(id, m);
       } catch {
       }
@@ -826,6 +1070,12 @@ function scheduledOf(calls, results) {
     if (results.get(toolId)?.isError) continue;
     if (call.name === "ScheduleWakeup") {
       wake = call.input.stop === true || typeof call.input.delaySeconds !== "number" ? void 0 : { line: call.line, what: `Wake-up in ${call.input.delaySeconds}s: ${str(call.input.reason)}` };
+    }
+    if (call.name === "CronCreate") {
+      const job = obj(results.get(toolId)?.record.toolUseResult);
+      const gone = [...calls.values()].some((c) => c.name === "CronDelete" && c.line > call.line && !!str(job?.id) && str(c.input.id) === str(job?.id));
+      if (job && !gone) out.push({ line: call.line, what: `${str(job.humanSchedule) || str(call.input.cron)}: ${str(call.input.prompt).replace(/\s+/g, " ").slice(0, 120)}` });
+      continue;
     }
     if (call.name !== "RemoteTrigger") continue;
     let input = call.input;
@@ -859,7 +1109,8 @@ function answerTo(asked, options, res) {
   if (!map) return { outcome: "unread", detail: res.text };
   const value = map[asked];
   const labels = new Set(options.map((o) => o.label));
-  const items = (typeof value === "string" ? [value] : Array.isArray(value) ? value : []).map((v) => str(v).trim()).filter(Boolean).map((text) => ({ text, picked: labels.has(text) }));
+  const joined = typeof value === "string" && !labels.has(value.trim()) ? value.split(", ") : [];
+  const items = (joined.length > 1 && joined.every((v) => labels.has(v.trim())) ? joined : typeof value === "string" ? [value] : Array.isArray(value) ? value : []).map((v) => str(v).trim()).filter(Boolean).map((text) => ({ text, picked: labels.has(text) }));
   if (!items.length) return { outcome: "unanswered" };
   const notes = str(obj(obj(result?.annotations)?.[asked])?.notes).trim();
   return { outcome: "answered", items, ...notes ? { notes } : {} };
@@ -916,7 +1167,7 @@ function copiedFrom(log, lines, siblings) {
       records++;
     }
     if (!best || records > best.records)
-      best = { from: basename2(sibling).replace(/\.jsonl$/, ""), fromLine: first + 1, untilLine: until + 1, records };
+      best = { from: basename3(sibling).replace(/\.jsonl$/, ""), fromLine: first + 1, untilLine: until + 1, records };
   }
   return best;
 }
@@ -924,13 +1175,13 @@ var HEAD_BYTES = 256 * 1024;
 function headOf(file) {
   let fd;
   try {
-    fd = openSync(file, "r");
+    fd = openSync2(file, "r");
     const buf = Buffer.alloc(HEAD_BYTES);
-    return buf.toString("utf8", 0, readSync(fd, buf, 0, HEAD_BYTES, 0));
+    return buf.toString("utf8", 0, readSync2(fd, buf, 0, HEAD_BYTES, 0));
   } catch {
     return "";
   } finally {
-    if (fd !== void 0) closeSync(fd);
+    if (fd !== void 0) closeSync2(fd);
   }
 }
 function firstTimestamp(text) {
@@ -988,179 +1239,94 @@ function commandArgsProse(t) {
   return name ? `${name} ${body}` : body;
 }
 
-// src/cli/redact.ts
-var SECRETS = new RegExp([
-  "\\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}",
-  "\\bsk_(?:live|test)_[A-Za-z0-9]{16,}",
-  "\\bsb_secret_[A-Za-z0-9_-]{16,}",
-  "\\bgh[pousr]_[A-Za-z0-9]{20,}",
-  "\\bgithub_pat_[A-Za-z0-9_]{20,}",
-  "\\bxox[abprs]-[A-Za-z0-9-]{10,}",
-  "\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b",
-  "\\bAIza[A-Za-z0-9_-]{30,}",
-  "\\bya29\\.[A-Za-z0-9_-]{20,}",
-  "https://(?:hooks\\.slack\\.com/services|discord(?:app)?\\.com/api/webhooks)/[A-Za-z0-9/_-]+",
-  // A long name_token mixing case and digits, except id prefixes that are not secrets.
-  "\\b(?!(?:req|trig|cse|dpl|env|msg|toolu)_)[A-Za-z][A-Za-z0-9]{2,}_(?=[A-Za-z0-9]*[0-9])(?=[A-Za-z0-9]*[a-z])(?=[A-Za-z0-9]*[A-Z])[A-Za-z0-9]{24,}\\b",
-  "\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}",
-  "Bearer\\s+[A-Za-z0-9._~+/=-]{20,}",
-  "-----BEGIN[A-Z ]*PRIVATE KEY-----(?:[\\s\\S]*?-----END[A-Z ]*PRIVATE KEY-----)?",
-  "\\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\\s:@/]+:[^\\s/]{4,}@"
-].join("|"), "g");
-var ASSIGNED = /\b[A-Za-z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|CREDENTIAL|_KEY|APIKEY)[A-Za-z0-9_]*\s*[=:]\s*(?=[^\s,]*[A-Za-z])(?=[^\s,]*[0-9])[^\s,]{12,}/gi;
-var ASSIGNED_PASSWORD = /\b[A-Za-z0-9_]*(?:PASSWORD|PASSWD|SECRET)[A-Za-z0-9_]*\s*=\s*[^\s,]{8,}/gi;
-var EMAIL = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.([A-Za-z]{2,})\b/g;
-var FILE_EXT = /* @__PURE__ */ new Set(["ts", "tsx", "js", "jsx", "mjs", "cjs", "json", "md", "py", "css", "html", "yml", "yaml", "sh"]);
-function makeRedactor(o = {}) {
-  const keep = new Set([o.ownEmail ?? "", ...o.typedEmails ?? []].map((e) => e.trim().toLowerCase()).filter(Boolean));
-  return (t) => t.replace(SECRETS, "[redacted-secret]").replace(ASSIGNED, "[redacted-secret]").replace(ASSIGNED_PASSWORD, "[redacted-secret]").replace(EMAIL, (m, tld, at, all) => keep.has(m.toLowerCase()) || FILE_EXT.has(tld.toLowerCase()) || all[at - 1] === "/" ? m : "[redacted-email]");
-}
-function clipText(t, n, redact) {
-  const chars = Array.from(redact(t));
-  return chars.length <= n ? chars.join("") : `${chars.slice(0, n - 1).join("")}\u2026`;
+// src/cli/session.ts
+function sessionInput(log, root, from, saves) {
+  const kept = new Set(saves.map((s) => s.session));
+  let siblings = [];
+  try {
+    siblings = readdirSync3(dirname3(log)).filter((f) => f.endsWith(".jsonl") && kept.has(basename4(f, ".jsonl"))).map((f) => join5(dirname3(log), f));
+  } catch {
+  }
+  const ex = extractSession(log, { siblings });
+  const typed = ex.turns.flatMap((t) => t.kind === "said" ? [...t.text.matchAll(/(?<![\w.+-])[\w.+-]{1,128}@[\w-]{1,63}\.[\w.-]{1,190}/g)].map((m) => m[0].replace(/[.-]+$/, "")) : []);
+  const email = git(from, ["config", "user.email"]);
+  const commit = git(from, ["rev-parse", "--short", "HEAD"]);
+  const branch = git(from, ["symbolic-ref", "-q", "--short", "HEAD"]) || (commit ? `detached at ${commit}` : void 0);
+  const since = ex.startedAt ? git(from, ["log", `--since=${ex.startedAt}`, ...email ? [`--author=${email}`] : [], "--format=%h%x09%s", "-n", "50"]) : void 0;
+  const commits = (since ?? "").split("\n").filter(Boolean).map((l) => {
+    const [sha, ...rest] = l.split("	");
+    return { sha, subject: rest.join("	") };
+  });
+  return {
+    project: basename4(root),
+    root,
+    transcript: log.replace(homedir3(), "~"),
+    ex,
+    redact: makeRedactor({ ownEmail: email, typedEmails: typed }),
+    ...commit ? { repo: { folder: from, branch, commit, uncommitted: uncommitted(from), commits } } : {}
+  };
 }
 
-// src/cli/resolve-log.ts
-import { closeSync as closeSync2, fstatSync, openSync as openSync2, readdirSync as readdirSync2, readSync as readSync2, statSync as statSync2 } from "node:fs";
-import { homedir as homedir2 } from "node:os";
-import { join as join4 } from "node:path";
-function claudeHome() {
-  const v = process.env.CLAUDE_CONFIG_DIR?.trim();
-  return v ? v : join4(homedir2(), ".claude");
+// src/cli/store.ts
+import { createHash } from "node:crypto";
+import { existsSync as existsSync3, readdirSync as readdirSync4, readFileSync as readFileSync4 } from "node:fs";
+import { homedir as homedir4 } from "node:os";
+import { basename as basename5, join as join6 } from "node:path";
+var STAMPED = /^(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})(?:-(\d+))?$/;
+var OLD_FOLDER = ".delulu-handoff";
+var storeHome = () => process.env.DELULU_HOME?.trim() || join6(homedir4(), ".delulu");
+function projectRoot(dir) {
+  const here = repoKey(dir);
+  const main2 = (git(here, ["worktree", "list", "--porcelain"]) ?? "").match(/^worktree (.+)$/m)?.[1];
+  return main2 && existsSync3(main2) ? repoKey(main2) : here;
 }
-function projectsDir() {
-  return join4(claudeHome(), "projects");
+function projectStore(root) {
+  const slug = basename5(root).normalize("NFC").replace(/[^\p{L}\p{N}]+/gu, "-").slice(0, 40);
+  return join6(storeHome(), `${slug}-${createHash("sha256").update(root).digest("hex").slice(0, 8)}`);
 }
-function projectSlugs(repo) {
-  const nfc = repo.normalize("NFC");
-  const strict = truncateSlug(nfc.replace(/[^a-zA-Z0-9]/g, "-"), nfc);
-  const legacy = truncateSlug(nfc.replace(/\//g, "-"), nfc);
-  const raw = repo.replace(/[^a-zA-Z0-9]/g, "-");
-  return [.../* @__PURE__ */ new Set([strict, legacy, raw])];
+var savedLine = (at) => `Saved: ${at.toISOString()}`;
+function savedTime(folder, head) {
+  const own = Date.parse(head.match(/^Saved: (\S+)$/m)?.[1] ?? "");
+  if (!Number.isNaN(own)) return own;
+  const [, y, mo, d, h, mi, s] = (folder.match(STAMPED) ?? []).map(Number);
+  return new Date(y, mo - 1, d, h, mi, s).getTime();
 }
-var SLUG_MAX = 200;
-function truncateSlug(slug, original) {
-  if (slug.length <= SLUG_MAX) return slug;
-  let h = 0;
-  for (let i = 0; i < original.length; i++) h = Math.imul(31, h) + original.charCodeAt(i) | 0;
-  return `${slug.slice(0, SLUG_MAX)}-${Math.abs(h).toString(36)}`;
-}
-function resolveLog(repo, cwdHint) {
-  const byId = resolveBySessionId();
-  if (byId) return byId;
-  const candidates = [
-    ...cwdHint ? projectSlugs(cwdHint) : [],
-    ...projectSlugs(repo)
-  ].filter((v, i, a) => a.indexOf(v) === i);
-  for (const slug of candidates) {
-    const dir = join4(projectsDir(), slug);
-    let names;
-    try {
-      names = readdirSync2(dir).filter((f) => f.endsWith(".jsonl"));
-    } catch {
-      continue;
-    }
-    const entries = [];
-    for (const f of names) {
-      try {
-        entries.push({ p: join4(dir, f), mtime: statSync2(join4(dir, f)).mtimeMs });
-      } catch {
-      }
-    }
-    if (!entries.length) continue;
-    const newest = entries.sort((x, y) => y.mtime - x.mtime);
-    return (newest.find((e) => asksToSave(e.p)) ?? newest[0]).p;
-  }
-  return null;
-}
-function asksToSave(file) {
+function savesIn(base, project) {
+  let names;
   try {
-    const fd = openSync2(file, "r");
-    try {
-      const size = fstatSync(fd).size;
-      const len = Math.min(size, 256e3);
-      const buf = Buffer.alloc(len);
-      readSync2(fd, buf, 0, len, size - len);
-      const tail = buf.toString("utf8");
-      return tail.includes("/delulu:handoff") || tail.includes("hook/handoff.mjs");
-    } finally {
-      closeSync2(fd);
-    }
+    names = readdirSync4(base);
   } catch {
-    return false;
+    return [];
   }
-}
-function resolveBySessionId() {
-  const id = process.env.CLAUDE_CODE_SESSION_ID;
-  if (!id || !/^[A-Za-z0-9-]{8,}$/.test(id)) return null;
-  const base = projectsDir();
-  let dirs;
-  try {
-    dirs = readdirSync2(base);
-  } catch {
-    return null;
-  }
-  for (const d of dirs) {
-    const p = join4(base, d, `${id}.jsonl`);
+  return names.flatMap((folder) => {
+    const dir = join6(base, folder);
+    const file = join6(dir, "handoff.md");
+    if (!STAMPED.test(folder) || !existsSync3(file)) return [];
+    let head = "";
     try {
-      if (statSync2(p).isFile()) return p;
+      head = readFileSync4(file, "utf8").slice(0, 2e3);
     } catch {
     }
-  }
-  return null;
+    const session = head.match(/^Transcript: .*?([^/\s]+)\.jsonl/m)?.[1];
+    const name = nameWords(nameInTitle(head) ?? "");
+    return [{
+      folder,
+      dir,
+      file,
+      created: savedTime(folder, head),
+      project: head.match(/^Project: (.+)$/m)?.[1] ?? project,
+      ...name ? { name } : {},
+      ...session ? { session } : {}
+    }];
+  });
 }
-
-// src/cli/dates.ts
-var STAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})(?:-\d+)?$/;
-var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-var DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-var clock = (d) => `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")} ${d.getHours() < 12 ? "AM" : "PM"}`;
-var fullDay = (d) => `${DAYS[d.getDay()]} ${MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
-function stampWhen(stamp2, now) {
-  const m = STAMP.exec(stamp2);
-  if (!m) return null;
-  const [y, mo, d, h, mi, s] = m.slice(1, 7).map(Number);
-  const when = new Date(y, mo - 1, d, h, mi, s);
-  if (when.getFullYear() !== y || when.getMonth() !== mo - 1 || when.getDate() !== d) return null;
-  const day = `${MONTHS[mo - 1]} ${d}${y === now.getFullYear() ? "" : ` ${y}`}`;
-  const midnight = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const days = Math.round((midnight(now) - midnight(when)) / 864e5);
-  const age = days <= 0 ? "today" : days === 1 ? "yesterday" : `${days} days ago`;
-  return { day, age, time: clock(when) };
-}
-function handoffLabel(stamp2, now) {
-  const when = stampWhen(stamp2, now);
-  return when ? `${when.day} handoff` : stamp2;
-}
-
-// src/cli/name.ts
-function handoffName(raw) {
-  return nameWords(raw).split(" ").slice(0, 3).join(" ").slice(0, 40).trim();
-}
-function nameWords(raw) {
-  return raw.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-}
-var NAME_LINE = /^[ \t]*(?:[-*][ \t]*)?(?:\*\*)?name(?:\*\*)?[ \t]*:(?:\*\*)?[ \t]*(.+)$/i;
-function takeName(note) {
-  const lines = note.split("\n");
-  const k = lines.slice(0, 5).findIndex((l) => NAME_LINE.test(l));
-  if (k < 0) return { name: "", rest: note };
-  const name = handoffName(lines[k].match(NAME_LINE)[1]);
-  return { name, rest: lines.filter((_, j) => j !== k).join("\n").trim() };
-}
-function nameInTitle(text) {
-  return text.match(/^# (.+?) · .* handoff · saved /m)?.[1];
+var newestFirst = (a, b) => b.created - a.created || b.folder.localeCompare(a.folder, "en", { numeric: true });
+function projectSaves(root) {
+  return [projectStore(root), ...checkouts(root).map((t) => join6(t, OLD_FOLDER))].flatMap((b) => savesIn(b, root)).sort(newestFirst);
 }
 
 // src/cli/write.ts
-import { homedir as homedir3 } from "node:os";
-
-// src/cli/limits.ts
-var ONE_READ_BYTES = 27e3;
-var RESUME_LINES_BYTES = 1500;
-var HANDOFF_BYTES = ONE_READ_BYTES - RESUME_LINES_BYTES;
-
-// src/cli/write.ts
+import { homedir as homedir5 } from "node:os";
 var ENDING = {
   limit: "on a usage limit",
   "app-error": "on an app error",
@@ -1169,57 +1335,84 @@ var ENDING = {
 };
 var section = (name, body) => `## ${name}
 ${body}`;
+var page = (parts) => `${parts.filter(Boolean).join("\n\n")}
+`.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "");
+var WITH_SUMMARY = { chars: 500, reply: 0 };
+var WITHOUT = { chars: 1200, reply: 4e3 };
+var HANDOFF_BYTES = 16e3;
+var LEAST_MESSAGES = 5;
 function renderHandoff(i) {
-  const budget = i.budgetBytes ?? HANDOFF_BYTES;
-  let out = "";
-  for (let level = 0; level <= 3; level++) {
-    out = compose(i, level);
-    if (Buffer.byteLength(out) <= budget) break;
-  }
-  return out;
-}
-function compose(i, level) {
   const { ex, redact } = i;
-  const top = [`# ${i.name ? `${i.name} \xB7 ` : ""}${i.project} handoff \xB7 saved ${fullDay(i.savedAt)}`, `Transcript: ${i.transcript} (the whole session: look here for anything this handoff leaves out)`];
+  const note = i.note?.trim();
+  const parts = [topLines(i), section("Last agent's summary (not checked, so confirm anything it calls done, committed or pushed with git)", note ? nest(redact(note)) : "No summary was written when this was saved.")];
+  const running = [...unfinished(ex, redact), ...ex.scheduled.map((s) => `- Scheduled: ${redact(s.what)}`)];
+  if (running.length) parts.push(section("Still running when saved", running.join("\n")));
+  if (i.repo) parts.push(section(i.rebuilt ? "Repo now" : "Repo when saved", repoPart(i, i.repo, 0)));
+  const show = note ? WITH_SUMMARY : WITHOUT;
+  const last = lastExchange(ex, redact, show.reply);
+  if (last) parts.push(section("Last exchange", last));
+  const said = messageLines(i.rebuilt ? { ...ex, turns: ex.turns.map((t) => t.kind === "said" && t.images ? { ...t, images: void 0, imagesUnsaved: t.images.length } : t) } : ex, redact, false);
+  const shown = [];
+  let room = HANDOFF_BYTES - parts.reduce((n, p) => n + Buffer.byteLength(p), 0);
+  for (const m of said) {
+    const cut = clipText(m, show.chars, (t) => t);
+    room -= Buffer.byteLength(cut) + 2;
+    if (room < 0 && shown.length >= LEAST_MESSAGES) break;
+    shown.push(cut);
+  }
+  const left = said.length - shown.length;
+  if (shown.length) parts.push(section("The user's last messages, newest first", `${shown.join("\n\n")}${left > 0 ? `
+
+(${left} earlier ${left === 1 ? "one is" : "ones are"} in ${i.rebuilt ? "the transcript" : "messages.md"})` : ""}`));
+  return page(parts);
+}
+function renderRecord(i) {
+  const { ex, redact } = i;
+  return page([
+    topLines(i),
+    i.repo ? section("Repo when saved", repoPart(i, i.repo, i.repo.commits.length)) : "",
+    section("Subagents and background tasks", helperLines(ex, redact) || "None."),
+    section("The user's messages, newest first", messageLines(ex, redact, true).join("\n\n") || "None."),
+    section("What the agent told the user, newest first", agentLines(ex, redact) || "None.")
+  ]);
+}
+function agentLines(ex, redact) {
+  return [...ex.replies].reverse().filter((r) => r.text.length > 200).map((r) => `- ${indent(redact(r.text))}`).join("\n\n");
+}
+function topLines(i) {
+  const { ex, redact } = i;
+  const top = [`# ${i.name ? `${i.name} \xB7 ` : ""}${i.project} handoff \xB7 saved ${fullDay(i.savedAt)}`, `Transcript: ${i.transcript} (the whole session, while Claude Code keeps it)`, savedLine(i.savedAt), `Project: ${i.root}`];
   if (ex.copied) top.push("This chat was reopened from an earlier one. What came before that one was saved is in its own handoff, not repeated here.");
   if (ex.ended) top.push(`The session ended ${ENDING[ex.ended.kind]}: ${redact(ex.ended.text).replace(/:\s*$/, "")}`);
-  if (ex.unplaced.length) top.push(`delulu could not read ${ex.unplaced.length} entr${ex.unplaced.length === 1 ? "y" : "ies"} of the transcript (line${ex.unplaced.length === 1 ? "" : "s"} ${ex.unplaced.join(", ")}); a message may be missing there.`);
-  const parts = [top.join("\n"), section("Last agent's summary (not checked, so confirm anything it calls done, committed or pushed with git)", i.note?.trim() ? nest(redact(i.note.trim())) : "No summary was written when this was saved.")];
-  parts.push(section("Repo when saved", repoPart(i)));
-  const last = lastExchange(ex, redact, level);
-  if (last) parts.push(section("Last exchange", last));
-  const helpers = helperLines(ex, redact, level);
-  if (helpers) parts.push(section("Subagents and background tasks", helpers));
-  const said = messageLines(ex, redact, i.folder, level);
-  if (said) parts.push(section("The user's messages, newest first", said));
-  return `${parts.join("\n\n")}
-`.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "");
+  const lost = [...ex.unplaced, ...ex.unreadable].sort((a, b) => a - b);
+  if (lost.length) top.push(`delulu could not read ${lost.length} entr${lost.length === 1 ? "y" : "ies"} of the transcript (line${lost.length === 1 ? "" : "s"} ${lost.slice(0, 20).join(", ")}${lost.length > 20 ? ", \u2026" : ""}); a message may be missing there.`);
+  return top.join("\n");
 }
-function repoPart(i) {
-  const r = i.repo;
+function repoPart(i, r, listed) {
   const dirty = r.uncommitted === void 0 ? "uncommitted files unknown" : r.uncommitted === 0 ? "no uncommitted files" : `${r.uncommitted} uncommitted file${r.uncommitted === 1 ? "" : "s"}`;
-  const lines = [`Branch \`${r.branch ?? "unknown"}\` at \`${r.commit ?? "unknown"}\`, ${dirty}`];
-  if (r.commits.length) lines.push("Commits this session:", ...r.commits.map((c) => `- \`${c.sha}\` ${i.redact(c.subject)}`));
+  const lines = [`Branch \`${i.redact(r.branch ?? "unknown")}\` at \`${r.commit ?? "unknown"}\`, ${dirty}`];
+  if (r.folder !== i.root) lines.push(`In: ${r.folder}`);
+  if (listed) lines.push("Commits this session:", ...r.commits.slice(0, listed).map((c) => `- \`${c.sha}\` ${i.redact(c.subject)}`));
+  else if (r.commits.length) lines.push(`${r.commits.length}${r.commits.length === 50 ? " or more" : ""} commit${r.commits.length === 1 ? "" : "s"} this session, the last: ${i.redact(r.commits[0].subject)}`);
   for (const pr of i.ex.prs) lines.push(`Pull request #${pr.number} in ${pr.repo}: ${pr.url}`);
   return lines.join("\n");
 }
-function lastExchange(ex, redact, level) {
+function lastExchange(ex, redact, chars) {
   const lastSave = ex.saves.at(-1) ?? Infinity;
-  const spoke = Math.max(0, ...ex.turns.filter((t) => t.kind === "said" && t.line < lastSave && !t.text.startsWith("/delulu:handoff")).map((t) => t.line));
+  const spoke = ex.turns.filter((t) => t.kind === "said" && t.line < lastSave && !t.text.startsWith("/delulu:handoff")).reduce((m, t) => Math.max(m, t.line), 0);
   const save = Math.min(lastSave, ...ex.saves.filter((l) => l > spoke));
   const reply = ex.replies.filter((r) => r.line < save).at(-1);
   const command = ex.turns.find((t) => t.kind === "said" && t.line === save && t.text.startsWith("/delulu:handoff"));
   const added = command?.kind === "said" ? command.text.replace(/^\/delulu:handoff\s*/, "") : "";
   const lines = [];
-  if (reply) {
-    const text = level >= 3 ? clipText(reply.text, 1500, redact) : redact(reply.text);
+  if (reply && chars) {
+    const text = clipText(reply.text, chars, redact);
     lines.push(`The agent's last reply:
-${nest(text)}${level >= 3 && text.endsWith("\u2026") ? ` (the rest is at line ${reply.line} of the transcript)` : ""}`);
+${nest(text)}${text.endsWith("\u2026") ? ` (the rest is at line ${reply.line} of the transcript)` : ""}`);
   }
   if (added) lines.push(`When saving, the user added: ${redact(added)}`);
   return lines.join("\n\n");
 }
-var RECENT_ANSWERS = 20;
 var RECOMMENDED = /\s*\(Recommended\)\s*$/i;
 var OUTCOME = {
   "app-closed": "the app closed before an answer",
@@ -1263,7 +1456,7 @@ function firstRealLine(report) {
   }
   return "";
 }
-function helperLines(ex, redact, level) {
+function helperLines(ex, redact) {
   const clip = (t, n) => clipText(t.replace(/\s+/g, " ").trim(), n, redact);
   const groups = [];
   const latest = /* @__PURE__ */ new Map();
@@ -1286,16 +1479,19 @@ function helperLines(ex, redact, level) {
     if (h.how && h.ended !== "finished" && h.ended !== "running") line += ` (${clip(h.how, 200)})`;
     if (earlier.length) line += ` (after ${earlier.length} ${earlier.every((e) => e.ended === "failed") ? "failed" : "earlier"} tr${earlier.length === 1 ? "y" : "ies"})`;
     const first = h.report ? firstRealLine(h.report) : "";
-    if (first && level < 2) line += `. Report starts: "${clip(first, 150)}"`;
+    if (first) line += `. Report starts: "${clip(first, 150)}"`;
     if (h.lastWords) line += ` \xB7 last words: "${clip(h.lastWords, 300)}"`;
     if (h.files?.length) line += ` \xB7 changed: ${h.files.slice(0, 5).map(redact).join(", ")}${h.files.length > 5 ? ` (+${h.files.length - 5} more)` : ""}`;
     if (h.branch) line += ` \xB7 worked on branch \`${h.branch}\``;
     if (h.started?.length) line += ` \xB7 started: ${h.started.map(redact).join(", ")}`;
-    if (h.transcript) line += ` \xB7 ${h.ended === "finished" ? "full report" : "transcript"}: ${h.transcript.replace(homedir3(), "~")}`;
+    if (h.transcript) line += ` \xB7 ${h.ended === "finished" ? "full report" : "transcript"}: ${h.transcript.replace(homedir5(), "~")}`;
     return line;
   });
   for (const s of ex.scheduled) out.push(`- Still scheduled: ${redact(s.what)}`);
   return out.join("\n");
+}
+function unfinished(ex, redact) {
+  return ex.helpers.filter((h) => h.ended === "running").map((h) => `- ${KIND[h.kind]} "${clipText(h.what.replace(/\s+/g, " "), 160, redact)}"${h.transcript ? ` \xB7 transcript: ${h.transcript.replace(homedir5(), "~")}` : ""}`);
 }
 function imageFiles(ex) {
   const files = /* @__PURE__ */ new Map();
@@ -1315,69 +1511,56 @@ function nest(text) {
   const shift = Math.max(0, 3 - Math.min(7, ...lines.map((x) => x.level || 7)));
   return lines.map(({ l, level }) => level && shift ? `${"#".repeat(Math.min(6, level + shift) - level)}${l}` : l).join("\n");
 }
-var imagesAt = (names, folder) => `${names.join(", ")} (in .delulu-handoff/${folder}/images/)`;
-function messageLines(ex, redact, folder, level) {
+function messageLines(ex, redact, whole) {
   const out = [];
   const images = imageFiles(ex);
-  let shown = 0;
+  const at = (names) => names.map((n) => `images/${n}`).join(", ");
   for (const t of [...ex.turns].reverse()) {
     if (t.kind === "said") {
-      if (t.text.startsWith("/delulu:handoff")) continue;
-      const sent = t.how === "queued" ? "(sent while the agent worked) " : "";
-      const body = t.pasted ? `pasted ${t.pasted.text.split("\n").length} lines from ${t.pasted.source} (not copied here; it is at line ${t.line} of the transcript), then wrote: ${t.typed ?? ""}` : t.text;
+      const saving = t.text.match(/^\/delulu:handoff\s*([\s\S]*)$/);
+      if (saving && !saving[1].trim()) continue;
+      const sent = saving ? "(when saving) " : t.how === "queued" ? "(sent while the agent worked) " : "";
+      const body = saving ? saving[1] : t.pasted ? `pasted ${t.pasted.text.split("\n").length} lines from ${t.pasted.source}${whole ? "" : " (in messages.md)"}, then wrote: ${t.typed ?? ""}${whole ? `
+${t.pasted.text.replace(/^/gm, "> ")}` : ""}` : t.text;
       const files = images.get(t.line) ?? [];
+      if (!body.trim() && !files.length && t.imagesUnsaved) {
+        out.push(`- ${sent}Sent ${t.imagesUnsaved === 1 ? "an image" : `${t.imagesUnsaved} images`}`);
+        continue;
+      }
       if (!body.trim() && files.length) {
-        out.push(`- ${sent}Sent ${files.length === 1 ? "an image" : `${files.length} images`}: ${imagesAt(files, folder)}`);
+        out.push(`- ${sent}Sent ${files.length === 1 ? "an image" : `${files.length} images`}: ${at(files)}`);
         continue;
       }
       out.push(`- ${sent}${indent(redact(body))}${t.maybeApp ? " (may be the app's retry button)" : ""}${files.length ? `
-  ${files.length === 1 ? "Image" : "Images"}: ${imagesAt(files, folder)}` : ""}`);
+  ${files.length === 1 ? "Image" : "Images"}: ${at(files)}` : ""}`);
     } else if (t.kind === "asked") {
-      for (const q of [...t.questions].reverse()) {
-        const a = q.answer;
-        const pick = a.outcome === "answered" && a.items.length === 1 && a.items[0].picked ? a.items[0].text : "";
-        if (level >= 1 && shown++ >= RECENT_ANSWERS && pick) {
-          const label = pick.replace(RECOMMENDED, "");
-          out.push(`- Asked: "${clipText(q.question, 90, redact)}"
-  The user ${label !== pick ? `took the agent's recommendation "${redact(label)}"` : `picked "${redact(label)}"`}`);
-        } else out.push(`- Asked: "${indent(redact(q.question))}"
+      for (const q of [...t.questions].reverse()) out.push(`- Asked: "${indent(redact(q.question))}"
   ${indent(answerText(q, redact))}`);
-      }
     } else if (t.kind === "stopped") out.push(`- ${t.appClosed ? "The app closed while the agent was working" : "Stopped the agent"}`);
     else if (t.kind === "refused") out.push(`- Turned down ${t.tool}${t.what.trim() ? `: ${redact(t.what)}` : ""}`);
-    else out.push(`- Another session ("${t.from}") sent this, not the user: ${indent(redact(t.text))}`);
+    else if (whole) out.push(`- Another session ("${t.from}") sent this, not the user: ${indent(redact(t.text))}`);
   }
-  return out.join("\n\n");
+  return out;
 }
 
 // src/cli/save.ts
-var KEEP = 15;
-var STAMPED = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(?:-\d+)?$/;
 var stamp = (d) => {
   const p = (n) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`;
 };
-function handoffFolders(base) {
-  let names;
-  try {
-    names = readdirSync3(base);
-  } catch {
-    return [];
-  }
-  return names.filter((f) => STAMPED.test(f) && existsSync4(join5(base, f, "handoff.md"))).map((f) => {
-    let t = 0;
-    try {
-      const s = statSync3(join5(base, f));
-      t = s.birthtimeMs > 0 ? s.birthtimeMs : s.mtimeMs;
-    } catch {
-    }
-    return { f, t };
-  }).sort((a, b) => a.t - b.t || (a.f < b.f ? -1 : 1)).map((x) => x.f);
-}
+var some = (rows) => rows.length <= ROWS ? rows : [...rows.slice(0, ROWS), `(and ${rows.length - ROWS} more)`];
 function fail(message) {
   process.stdout.write(`delulu handoff: ${message}
 `);
   process.exitCode = 1;
+}
+function noteFromInput() {
+  if (process.stdin.isTTY) return "";
+  try {
+    return readFileSync5(0, "utf8").trim();
+  } catch {
+    return "";
+  }
 }
 function main() {
   const argv = process.argv.slice(2);
@@ -1385,123 +1568,108 @@ function main() {
     const k = argv.lastIndexOf(name2);
     return k >= 0 ? argv[k + 1] : void 0;
   };
-  const given = argv.filter((a, k) => !a.startsWith("--") && !argv[k - 1]?.startsWith("--")).join(" ").trim();
-  const named = /^[\p{L}\p{N}][\p{L}\p{N} -]{0,59}$/u.test(given) ? given : void 0;
+  const given = argv.filter((a, k) => !a.startsWith("--") && !/^--(?:repo|log)$/.test(argv[k - 1] ?? "")).join(" ").trim();
   const where = flag("--repo") ?? process.cwd();
-  let repo;
+  let from;
   try {
-    repo = repoKey(where);
+    from = repoKey(where);
   } catch {
-    return fail(`not a readable folder: ${where}. Nothing was saved.`);
+    return fail(`not a readable folder: ${where.slice(0, ERROR_CHARS)}. Nothing was saved.`);
   }
-  const ignored = keepOutOfGit(repo);
-  const log = flag("--log") ?? resolveLog(repo, where);
+  const log = flag("--log") ?? resolveLog(from, where, given);
   if (!log || !existsSync4(log)) return fail("could not find this session's transcript. Nothing was saved. Run it again with --log <path to the session .jsonl>.");
-  let siblings = [];
-  try {
-    siblings = readdirSync3(dirname2(log)).filter((f) => f.endsWith(".jsonl")).map((f) => join5(dirname2(log), f));
-  } catch {
-  }
-  const ex = extractSession(log, { siblings });
+  let note = noteFromInput();
+  const home = sessionFolder(log, readFileSync5(log, "utf8"));
+  const root = projectRoot(home && existsSync4(home) ? realpathSync3(home) : from);
+  const size = Buffer.byteLength(note);
+  if (size > NOTE_BYTES) return fail(`not saved yet: the summary is ${size.toLocaleString("en")} bytes, and the next session loads all of it. Cut it to 12,000 and save again.`);
+  const saves = projectSaves(root);
+  const session = sessionInput(log, root, from, saves);
+  const { ex, redact } = session;
   if (!ex.turns.some((t) => t.kind === "said" || t.kind === "asked")) return fail("this session has no messages from the user yet, so there is nothing to hand off. Nothing was saved.");
-  const base = join5(repo, ".delulu-handoff");
-  try {
-    if (lstatSync(base).isSymbolicLink()) return fail(".delulu-handoff is a link to somewhere else, so nothing was saved. Replace it with a plain folder.");
-  } catch {
+  const running = unfinished(ex, redact);
+  const base = projectStore(root);
+  const held = join7(base, `.held-${basename6(log, ".jsonl")}.md`);
+  if (running.length && !argv.includes("--now")) {
+    if (note) {
+      openStore(base);
+      writeFileSync(held, note, { mode: 384 });
+    }
+    return fail([
+      "not saved yet, because this work has not finished:",
+      ...some(running),
+      "",
+      "Tell the user, wait for it to finish, take in what it found, then write the summary again and save.",
+      "Add --now only for work that is meant to keep running, such as a dev server, or when the user says to save without waiting. The summary you sent is kept for that: send --now and the name, and no summary."
+    ].join("\n"));
   }
-  const sid = process.env.CLAUDE_CODE_SESSION_ID;
-  const candidates = [
-    ...named ? [join5(base, `${named}.md`)] : [],
-    ...sid && /^[A-Za-z0-9-]{8,}$/.test(sid) ? [join5(base, `note-${sid}.md`)] : [],
-    join5(base, "note.md")
-  ];
-  let note = "";
-  let notePath = candidates[0];
-  for (const p of candidates) {
+  if (!note) {
     try {
-      if (statSync3(p).mtimeMs < (ex.startedAt ? Date.parse(ex.startedAt) : 0)) continue;
-      note = readFileSync4(p, "utf8").trim();
-      notePath = p;
-      break;
+      note = readFileSync5(held, "utf8");
     } catch {
     }
   }
-  const typed = ex.turns.flatMap((t) => t.kind === "said" ? [...t.text.matchAll(/[\w.+-]+@[\w-]+\.[\w.-]+/g)].map((m) => m[0]) : []);
-  const redact = makeRedactor({ ownEmail: git(repo, ["config", "user.email"]), typedEmails: typed });
-  const commit = git(repo, ["rev-parse", "--short", "HEAD"]);
-  const branch = git(repo, ["symbolic-ref", "-q", "--short", "HEAD"]) || (commit ? `detached at ${commit}` : void 0);
-  const dirty = uncommitted(repo);
-  const since = ex.startedAt ? git(repo, ["log", `--since=${ex.startedAt}`, "--format=%h%x09%s", "-n", "30"]) : void 0;
-  const commits = (since ?? "").split("\n").filter(Boolean).map((l) => {
-    const [sha, ...rest2] = l.split("	");
-    return { sha, subject: rest2.join("	") };
+  const cleaned = handoffName(redact(given));
+  openStore(base);
+  const draft = mkdtempSync(join7(base, ".saving-"));
+  const missed = writeImages(draft, ex);
+  const { name, folder, now } = oneAtATime(base, () => {
+    const saves2 = projectSaves(root);
+    const at = new Date(Math.max((/* @__PURE__ */ new Date()).getTime(), (saves2.find((s) => s.dir.startsWith(base))?.created ?? 0) + 1));
+    const taken = new Set(saves2.filter((s) => s.session !== basename6(log, ".jsonl")).map((s) => s.name));
+    let unique = cleaned;
+    for (let n = 2; cleaned && taken.has(nameWords(unique)); n++) unique = `${cleaned} ${n}`;
+    const input = { ...session, savedAt: at, ...unique ? { name: unique } : {}, ...note ? { note } : {} };
+    writeFileSync(join7(draft, "handoff.md"), renderHandoff(input), { mode: 384 });
+    writeFileSync(join7(draft, "messages.md"), renderRecord(input), { mode: 384 });
+    let to = stamp(at);
+    for (let n = 2; existsSync4(join7(base, to)); n++) to = `${stamp(at)}-${n}`;
+    renameSync(draft, join7(base, to));
+    return { name: unique, folder: to, now: at };
   });
-  mkdirSync(base, { recursive: true, mode: 448 });
-  chmodSync(base, 448);
-  const now = /* @__PURE__ */ new Date();
-  let folder = stamp(now);
-  for (let n = 2; ; n++) {
-    try {
-      mkdirSync(join5(base, folder), { mode: 448 });
-      break;
-    } catch (e) {
-      if (e.code !== "EEXIST") throw e;
-      folder = `${stamp(now)}-${n}`;
-    }
-  }
-  const { name: chosenName, rest } = takeName(note);
-  const transcript = log.replace(homedir4(), "~");
-  const earlier = rest ? handoffFolders(base).filter((f) => f !== folder && savedFrom(join5(base, f)) === transcript) : [];
-  const cleaned = handoffName(redact(named || chosenName));
-  const name = cleaned ? uniqueName(cleaned, base, [folder, ...earlier]) : "";
-  const out = renderHandoff({
-    project: basename3(repo),
-    name: name || void 0,
-    savedAt: now,
-    transcript,
-    folder,
-    ex,
-    note: rest || void 0,
-    redact,
-    repo: { branch, commit, uncommitted: dirty, commits }
-  });
-  writeFileSync2(join5(base, folder, "handoff.md"), out, { mode: 384 });
-  const missed = writeImages(join5(base, folder), ex);
-  if (note) rmSync(notePath, { force: true });
-  for (const f of earlier) rmSync(join5(base, f), { recursive: true, force: true });
+  rmSync(held, { force: true });
   const lines = [`delulu saved this session: ${name || handoffLabel(folder, now)}`];
-  if (!rest) lines.push(`No summary was written, so the next session gets the session without one, and no older handoff was removed. Write ${notePath.replace(`${repo}/`, "")} and save again to add it.`);
-  if (ignored) lines.push(ignored);
+  if (name) lines.push(`Load it from any folder with: /delulu:resume ${name}`);
+  if (!note) lines.push("No summary was written, so the next session gets the user's messages without one. Send the summary on standard input to add it.");
+  if (running.length) lines.push("Still running, and not in this save when it finishes:", ...some(running));
+  if (ex.scheduled.length) lines.push("Still scheduled:", ...some(ex.scheduled.map((s) => `- ${clipText(s.what, 160, redact)}`)));
+  if (ex.unreadable.length) lines.push(`${ex.unreadable.length} line(s) of the transcript could not be read.`);
   if (missed) lines.push(`${missed} image(s) could not be saved.`);
-  if (rest) prune(base, folder);
   process.stdout.write(`${lines.join("\n")}
 `);
 }
-function savedFrom(folder) {
-  try {
-    return readFileSync4(join5(folder, "handoff.md"), "utf8").slice(0, 2e3).match(/^Transcript: (.+?) \(the whole session/m)?.[1];
-  } catch {
-    return void 0;
-  }
+function openStore(base) {
+  mkdirSync(base, { recursive: true, mode: 448 });
+  chmodSync(dirname4(base), 448);
 }
-function uniqueName(name, base, skip) {
-  const taken = new Set(handoffFolders(base).filter((f) => !skip.includes(f)).map((f) => {
+function oneAtATime(base, work) {
+  const lock = join7(base, ".lock");
+  for (let k = 0; ; k++) {
     try {
-      return nameWords(nameInTitle(readFileSync4(join5(base, f, "handoff.md"), "utf8").slice(0, 500)) ?? "");
-    } catch {
-      return void 0;
+      mkdirSync(lock);
+      break;
+    } catch (e) {
+      if (e.code !== "EEXIST") throw e;
+      let age = 0;
+      try {
+        age = Date.now() - statSync3(lock).mtimeMs;
+      } catch {
+        continue;
+      }
+      if (age > 1e4 || k > 600) {
+        try {
+          rmdirSync(lock);
+        } catch {
+        }
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
     }
-  }));
-  let n = 1;
-  while (taken.has(n === 1 ? name : `${name} ${n}`)) n++;
-  return n === 1 ? name : `${name} ${n}`;
-}
-function prune(base, keep) {
-  const older = handoffFolders(base).filter((f) => f !== keep);
-  const gone = older.slice(0, Math.max(0, older.length - (KEEP - 1)));
-  for (const f of gone) {
+  }
+  try {
+    return work();
+  } finally {
     try {
-      rmSync(join5(base, f), { recursive: true, force: true });
+      rmdirSync(lock);
     } catch {
     }
   }
@@ -1513,8 +1681,8 @@ function writeImages(folder, ex) {
     if (t.kind !== "said" || !t.images?.length) continue;
     t.images.forEach((im, k) => {
       try {
-        mkdirSync(join5(folder, "images"), { recursive: true, mode: 448 });
-        writeFileSync2(join5(folder, "images", names.get(t.line)?.[k] ?? `image-${t.line}-${k + 1}`), Buffer.from(im.data, "base64"), { mode: 384 });
+        mkdirSync(join7(folder, "images"), { recursive: true, mode: 448 });
+        writeFileSync(join7(folder, "images", names.get(t.line)?.[k] ?? `image-${t.line}-${k + 1}`), Buffer.from(im.data, "base64"), { mode: 384 });
       } catch {
         missed++;
       }
@@ -1525,5 +1693,5 @@ function writeImages(folder, ex) {
 try {
   if (isProgram(import.meta.url)) main();
 } catch (e) {
-  fail(`could not save (${e instanceof Error ? e.message : "unknown error"}). Check .delulu-handoff/ before assuming nothing was written.`);
+  fail(`could not save (${e instanceof Error ? e.message.slice(0, ERROR_CHARS) : "unknown error"}). Earlier saves are untouched.`);
 }

@@ -1,149 +1,127 @@
-// delulu handoff: saves this session for the next one. The agent has already named the session and
-// written its note to .delulu-handoff/<name>.md. This reads the transcript and git, and writes one handoff file, asking
-// nothing. A handoff is about the one session it saves: nothing is copied from earlier handoffs.
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+// delulu handoff: saves this session for the next one. The agent sends its note on standard input, so
+// one call saves everything and no draft is left lying around. Each save is a new folder that appears
+// whole or not at all, and nothing ever deletes or replaces an earlier one.
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { homedir } from 'node:os';
-import { git, keepOutOfGit, uncommitted } from '../transcript/git';
 import { repoKey } from '../transcript/repo-key';
-import { isProgram } from './entry';
-import { extractSession } from './extract';
-import type { Extraction } from './extract';
-import { makeRedactor } from './redact';
-import { resolveLog } from './resolve-log';
 import { handoffLabel } from './dates';
-import { handoffName, nameInTitle, nameWords, takeName } from './name';
-import { imageFiles, renderHandoff } from './write';
-
-const KEEP = 15;
-const STAMPED = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(?:-\d+)?$/;
+import { isProgram } from './entry';
+import type { Extraction } from './extract';
+import { ERROR_CHARS, NOTE_BYTES, ROWS } from './limits';
+import { handoffName, nameWords } from './name';
+import { clipText } from './redact';
+import { resolveLog, sessionFolder } from './resolve-log';
+import { sessionInput } from './session';
+import { projectRoot, projectSaves, projectStore } from './store';
+import type { HandoffInput } from './write';
+import { imageFiles, renderHandoff, renderRecord, unfinished } from './write';
 
 const stamp = (d: Date) => {
   const p = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`;
 };
 
-/** Handoff folders, oldest first by when they were created: folder names are local time and can mislead. */
-function handoffFolders(base: string): string[] {
-  let names: string[];
-  try { names = readdirSync(base); } catch { return []; }
-  return names
-    .filter((f) => STAMPED.test(f) && existsSync(join(base, f, 'handoff.md')))
-    .map((f) => { let t = 0; try { const s = statSync(join(base, f)); t = s.birthtimeMs > 0 ? s.birthtimeMs : s.mtimeMs; } catch { /* keep 0 */ } return { f, t }; })
-    .sort((a, b) => a.t - b.t || (a.f < b.f ? -1 : 1))
-    .map((x) => x.f);
-}
+/** The first rows of a list, and how many were left out. */
+const some = (rows: string[]): string[] => (rows.length <= ROWS ? rows : [...rows.slice(0, ROWS), `(and ${rows.length - ROWS} more)`]);
 
 function fail(message: string): void {
   process.stdout.write(`delulu handoff: ${message}\n`);
   process.exitCode = 1;
 }
 
+/** The note on standard input. A terminal, or no input at all, is an empty note. */
+function noteFromInput(): string {
+  if (process.stdin.isTTY) return '';
+  try { return readFileSync(0, 'utf8').trim(); } catch { return ''; }
+}
+
 function main(): void {
   const argv = process.argv.slice(2);
   const flag = (name: string) => { const k = argv.lastIndexOf(name); return k >= 0 ? argv[k + 1] : undefined; };
-  // The session's name, which is also its note's file name: plain words and hyphens, so never a path.
-  // The name may arrive as one quoted argument or as separate words.
-  const given = argv.filter((a, k) => !a.startsWith('--') && !argv[k - 1]?.startsWith('--')).join(' ').trim();
-  const named = /^[\p{L}\p{N}][\p{L}\p{N} -]{0,59}$/u.test(given) ? given : undefined;
+  const given = argv.filter((a, k) => !a.startsWith('--') && !/^--(?:repo|log)$/.test(argv[k - 1] ?? '')).join(' ').trim();
   const where = flag('--repo') ?? process.cwd();
-  let repo: string;
-  try { repo = repoKey(where); } catch { return fail(`not a readable folder: ${where}. Nothing was saved.`); }
-  // Before anything else, even a check that can fail: the agent's note is already on disk and must
-  // never be one commit away.
-  const ignored = keepOutOfGit(repo);
-  const log = flag('--log') ?? resolveLog(repo, where);
+  let from: string;
+  try { from = repoKey(where); } catch { return fail(`not a readable folder: ${where.slice(0, ERROR_CHARS)}. Nothing was saved.`); }
+  const log = flag('--log') ?? resolveLog(from, where, given);
   if (!log || !existsSync(log)) return fail("could not find this session's transcript. Nothing was saved. Run it again with --log <path to the session .jsonl>.");
-  let siblings: string[] = [];
-  try { siblings = readdirSync(dirname(log)).filter((f) => f.endsWith('.jsonl')).map((f) => join(dirname(log), f)); } catch { /* no siblings */ }
-  const ex = extractSession(log, { siblings });
+  let note = noteFromInput();
+  // Not the shell's folder: it may have moved since, into a subfolder or another repo.
+  const home = sessionFolder(log, readFileSync(log, 'utf8'));
+  const root = projectRoot(home && existsSync(home) ? realpathSync(home) : from);
+  const size = Buffer.byteLength(note);
+  if (size > NOTE_BYTES) return fail(`not saved yet: the summary is ${size.toLocaleString('en')} bytes, and the next session loads all of it. Cut it to 12,000 and save again.`);
+  const saves = projectSaves(root);
+  const session = sessionInput(log, root, from, saves);
+  const { ex, redact } = session;
   if (!ex.turns.some((t) => t.kind === 'said' || t.kind === 'asked')) return fail('this session has no messages from the user yet, so there is nothing to hand off. Nothing was saved.');
 
-  const base = join(repo, '.delulu-handoff');
-  // A link here would send writes, and the pruning of old handoffs, somewhere outside this folder.
-  try { if (lstatSync(base).isSymbolicLink()) return fail('.delulu-handoff is a link to somewhere else, so nothing was saved. Replace it with a plain folder.'); } catch { /* not there yet */ }
-  // Each session's note is named after it, so two sessions saving in one folder never take each other's.
-  // note-<session id>.md is where the command asked for it before names; a plain note.md comes last.
-  const sid = process.env.CLAUDE_CODE_SESSION_ID;
-  const candidates = [...(named ? [join(base, `${named}.md`)] : []),
-    ...(sid && /^[A-Za-z0-9-]{8,}$/.test(sid) ? [join(base, `note-${sid}.md`)] : []), join(base, 'note.md')];
-  // A note older than this session belongs to an earlier save that never finished, not to this one.
-  let note = '';
-  let notePath = candidates[0];
-  for (const p of candidates) {
-    try {
-      if (statSync(p).mtimeMs < (ex.startedAt ? Date.parse(ex.startedAt) : 0)) continue;
-      note = readFileSync(p, 'utf8').trim();
-      notePath = p;
-      break;
-    } catch { /* not here */ }
+  // An agent told to wait can still forget to, so the save checks for itself.
+  const running = unfinished(ex, redact);
+  const base = projectStore(root);
+  const held = join(base, `.held-${basename(log, '.jsonl')}.md`);
+  if (running.length && !argv.includes('--now')) {
+    // Kept, so saving anyway does not cost writing it all again.
+    if (note) { openStore(base); writeFileSync(held, note, { mode: 0o600 }); }
+    return fail(['not saved yet, because this work has not finished:', ...some(running), '',
+      'Tell the user, wait for it to finish, take in what it found, then write the summary again and save.',
+      'Add --now only for work that is meant to keep running, such as a dev server, or when the user says to save without waiting. The summary you sent is kept for that: send --now and the name, and no summary.'].join('\n'));
   }
+  if (!note) { try { note = readFileSync(held, 'utf8'); } catch { /* none kept */ } }
 
-  const typed = ex.turns.flatMap((t) => (t.kind === 'said' ? [...t.text.matchAll(/[\w.+-]+@[\w-]+\.[\w.-]+/g)].map((m) => m[0]) : []));
-  const redact = makeRedactor({ ownEmail: git(repo, ['config', 'user.email']), typedEmails: typed });
-  // Read before anything is written, so delulu's own files never count as the user's changes.
-  const commit = git(repo, ['rev-parse', '--short', 'HEAD']);
-  const branch = git(repo, ['symbolic-ref', '-q', '--short', 'HEAD']) || (commit ? `detached at ${commit}` : undefined);
-  const dirty = uncommitted(repo);
-  const since = ex.startedAt ? git(repo, ['log', `--since=${ex.startedAt}`, '--format=%h%x09%s', '-n', '30']) : undefined;
-  const commits = (since ?? '').split('\n').filter(Boolean).map((l) => { const [sha, ...rest] = l.split('\t'); return { sha, subject: rest.join('\t') }; });
+  const cleaned = handoffName(redact(given));
+  openStore(base);
+  const draft = mkdtempSync(join(base, '.saving-'));
+  const missed = writeImages(draft, ex);
+  // Two windows can save at once. The name and the time are settled one save at a time.
+  const { name, folder, now } = oneAtATime(base, () => {
+    const saves = projectSaves(root);
+    // Never earlier than the last save, or a clock set back would make this one look old.
+    const at = new Date(Math.max(new Date().getTime(), (saves.find((s) => s.dir.startsWith(base))?.created ?? 0) + 1));
+    const taken = new Set(saves.filter((s) => s.session !== basename(log, '.jsonl')).map((s) => s.name));
+    let unique = cleaned;
+    for (let n = 2; cleaned && taken.has(nameWords(unique)); n++) unique = `${cleaned} ${n}`;
+    const input: HandoffInput = { ...session, savedAt: at, ...(unique ? { name: unique } : {}), ...(note ? { note } : {}) };
+    writeFileSync(join(draft, 'handoff.md'), renderHandoff(input), { mode: 0o600 });
+    writeFileSync(join(draft, 'messages.md'), renderRecord(input), { mode: 0o600 });
+    let to = stamp(at);
+    for (let n = 2; existsSync(join(base, to)); n++) to = `${stamp(at)}-${n}`;
+    renameSync(draft, join(base, to));
+    return { name: unique, folder: to, now: at };
+  });
 
-  mkdirSync(base, { recursive: true, mode: 0o700 });
-  // The agent's Write may have created the folder first, with the default mode.
-  chmodSync(base, 0o700);
-  const now = new Date();
-  let folder = stamp(now);
-  for (let n = 2; ; n++) {
-    try { mkdirSync(join(base, folder), { mode: 0o700 }); break; } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-      folder = `${stamp(now)}-${n}`;
-    }
-  }
-  const { name: chosenName, rest } = takeName(note);
-  const transcript = log.replace(homedir(), '~');
-  // This session's earlier handoffs, which a summarised save replaces: it holds all they did, and more.
-  const earlier = rest ? handoffFolders(base).filter((f) => f !== folder && savedFrom(join(base, f)) === transcript) : [];
-  const cleaned = handoffName(redact(named || chosenName));
-  const name = cleaned ? uniqueName(cleaned, base, [folder, ...earlier]) : '';
-  const out = renderHandoff({ project: basename(repo), name: name || undefined, savedAt: now, transcript, folder, ex,
-    note: rest || undefined, redact, repo: { branch, commit, uncommitted: dirty, commits } });
-  writeFileSync(join(base, folder, 'handoff.md'), out, { mode: 0o600 });
-  const missed = writeImages(join(base, folder), ex);
-  if (note) rmSync(notePath, { force: true });
-  for (const f of earlier) rmSync(join(base, f), { recursive: true, force: true });
-
+  rmSync(held, { force: true });
   const lines = [`delulu saved this session: ${name || handoffLabel(folder, now)}`];
-  if (!rest) lines.push(`No summary was written, so the next session gets the session without one, and no older handoff was removed. Write ${notePath.replace(`${repo}/`, '')} and save again to add it.`);
-  if (ignored) lines.push(ignored);
+  if (name) lines.push(`Load it from any folder with: /delulu:resume ${name}`);
+  if (!note) lines.push('No summary was written, so the next session gets the user\'s messages without one. Send the summary on standard input to add it.');
+  if (running.length) lines.push('Still running, and not in this save when it finishes:', ...some(running));
+  if (ex.scheduled.length) lines.push('Still scheduled:', ...some(ex.scheduled.map((s) => `- ${clipText(s.what, 160, redact)}`)));
+  if (ex.unreadable.length) lines.push(`${ex.unreadable.length} line(s) of the transcript could not be read.`);
   if (missed) lines.push(`${missed} image(s) could not be saved.`);
-  // A handoff without a summary is a weaker one; it never pushes out a complete one.
-  if (rest) prune(base, folder);
   process.stdout.write(`${lines.join('\n')}\n`);
 }
 
-/** The transcript a handoff was saved from, as its second line names it. */
-function savedFrom(folder: string): string | undefined {
-  try { return readFileSync(join(folder, 'handoff.md'), 'utf8').slice(0, 2000).match(/^Transcript: (.+?) \(the whole session/m)?.[1]; } catch { return undefined; }
+/** Makes the project's folder in the store, for its owner only. */
+function openStore(base: string): void {
+  mkdirSync(base, { recursive: true, mode: 0o700 });
+  chmodSync(dirname(base), 0o700);
 }
 
-/** The name, or the name with 2, 3 and so on when another handoff here already has it. */
-function uniqueName(name: string, base: string, skip: string[]): string {
-  const taken = new Set(handoffFolders(base).filter((f) => !skip.includes(f)).map((f) => {
-    try { return nameWords(nameInTitle(readFileSync(join(base, f, 'handoff.md'), 'utf8').slice(0, 500)) ?? ''); } catch { return undefined; }
-  }));
-  let n = 1;
-  while (taken.has(n === 1 ? name : `${name} ${n}`)) n++;
-  return n === 1 ? name : `${name} ${n}`;
+/** Runs `work` while no other save of this project does. A lock left by a save that died is taken over. */
+function oneAtATime<T>(base: string, work: () => T): T {
+  const lock = join(base, '.lock');
+  for (let k = 0; ; k++) {
+    try { mkdirSync(lock); break; } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      let age = 0;
+      try { age = Date.now() - statSync(lock).mtimeMs; } catch { continue; }
+      if (age > 10_000 || k > 600) { try { rmdirSync(lock); } catch { /* another save took it */ } }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
+  try { return work(); } finally { try { rmdirSync(lock); } catch { /* already gone */ } }
 }
 
-/** Keeps the newest handoffs. */
-function prune(base: string, keep: string): void {
-  const older = handoffFolders(base).filter((f) => f !== keep);
-  const gone = older.slice(0, Math.max(0, older.length - (KEEP - 1)));
-  for (const f of gone) { try { rmSync(join(base, f), { recursive: true, force: true }); } catch { /* housekeeping only */ } }
-}
-
-/** Saves the images the user sent beside the handoff, under the names the handoff points to. */
+/** Saves the images the user sent beside the handoff, under the names the record points to. */
 function writeImages(folder: string, ex: Extraction): number {
   let missed = 0;
   const names = imageFiles(ex);
@@ -162,5 +140,5 @@ function writeImages(folder: string, ex: Extraction): number {
 try {
   if (isProgram(import.meta.url)) main();
 } catch (e) {
-  fail(`could not save (${e instanceof Error ? e.message : 'unknown error'}). Check .delulu-handoff/ before assuming nothing was written.`);
+  fail(`could not save (${e instanceof Error ? e.message.slice(0, ERROR_CHARS) : 'unknown error'}). Earlier saves are untouched.`);
 }

@@ -100,10 +100,10 @@ function shoutedWords(text: string): string[] {
 }
 
 describe('the handoff speaks to a person', () => {
-  const out = renderHandoff({ project: 'p', savedAt: new Date(2026, 0, 1), transcript: 't.jsonl', folder: 'F', note: 'n',
-    redact: (t) => t, repo: { branch: 'main', commit: 'abc1234', uncommitted: 0, commits: [] },
+  const out = renderHandoff({ project: 'p', savedAt: new Date(2026, 0, 1), root: '/p', transcript: 't.jsonl',
+    redact: (t) => t, repo: { folder: '/p', branch: 'main', commit: 'abc1234', uncommitted: 0, commits: [] },
     ex: { turns: [{ kind: 'said', line: 1, text: 'hi', how: 'typed' }], notices: [], unplaced: [], unreadable: [], replies: [{ line: 2, text: 'ok' }],
-      helpers: [{ kind: 'agent', line: 3, what: 'x', ended: 'finished' }], saves: [], scheduled: [], prs: [] } });
+      helpers: [{ kind: 'agent', line: 3, what: 'x', ended: 'running' }], saves: [], scheduled: [], prs: [] } });
   const headings = out.split('\n').filter((l) => l.startsWith('## ')).map((l) => l.slice(3));
 
   it('writes every part it has', () => {
@@ -161,7 +161,8 @@ describe('nothing delulu prints carries an em-dash', () => {
       '{"type":"user","message":{"role":"user","content":"and never ship on a friday"}}',
     ].join('\n') + '\n');
 
-    const env = (() => { const e = { ...process.env }; delete e.CLAUDE_CODE_SESSION_ID; return e; })();
+    const home = mkdtempSync(join(tmpdir(), 'delulu-voice-home-'));
+    const env = (() => { const e: NodeJS.ProcessEnv = { ...process.env, DELULU_HOME: home }; delete e.CLAUDE_CODE_SESSION_ID; return e; })();
     const run = (bin: string, args: string[]): string => {
       const r = spawnSync('node', [bin, ...args], { encoding: 'utf8', env });
       return `${r.stdout ?? ''}${r.stderr ?? ''}`;
@@ -172,8 +173,7 @@ describe('nothing delulu prints carries an em-dash', () => {
       run(CLI.resume, ['--repo', repo, '--list']),
       run(CLI.resume, ['--repo', repo, 'carry', 'on', 'with', 'the', 'parser']),
       run(CLI.handoff, ['--repo', repo, '--log', join(repo, 'missing.jsonl')]),
-      readdirSync(join(repo, '.delulu-handoff')).filter((d) => /^\d{4}-/.test(d))
-        .map((d) => readFileSync(join(repo, '.delulu-handoff', d, 'handoff.md'), 'utf8')).join('\n'),
+      ...readdirSync(home, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.md')).map((f) => readFileSync(join(home, f), 'utf8')),
     ].join('\n');
   }, 60_000);
 
