@@ -296,7 +296,7 @@ describe('load: size', () => {
     const w = world();
     const file = session(w, 'bbbbbbbb-2', -60_000);
     writeFileSync(file, Array.from({ length: 200 }, (_, k) => JSON.stringify({ type: 'user', uuid: `u${k}`, cwd: w.repo, timestamp: iso(-60_000), origin: { kind: 'human' }, message: { role: 'user', content: `ask ${k} ${'word '.repeat(500)}` } })).join('\n'));
-    expect(run(w, '', '--recover', 'bbbbbbbb-2').length).toBeLessThan(17_000);
+    expect(run(w, '', '--recover', 'bbbbbbbb-2').length).toBeLessThanOrEqual(22_000);
   });
 
   it('lists handoffs newest first', () => {

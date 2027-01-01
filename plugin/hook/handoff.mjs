@@ -761,6 +761,7 @@ function extractSession(log, opts = {}) {
   const placed = /* @__PURE__ */ new Set();
   const placedText = /* @__PURE__ */ new Set();
   const replies = [];
+  const recaps = [];
   const calls = /* @__PURE__ */ new Map();
   let before = "";
   for (const ev of parsed.events) {
@@ -772,6 +773,7 @@ function extractSession(log, opts = {}) {
       }
       continue;
     }
+    if (ev.kind === "tool" && /(?:^|__)wrap_up$/.test(ev.toolName ?? "") && str(ev.toolInput?.recap).trim()) recaps.push({ line: ev.line, text: str(ev.toolInput?.recap).trim() });
     if (ev.kind === "tool" && ev.toolUseId && ev.toolName !== "AskUserQuestion")
       calls.set(ev.toolUseId, { name: ev.toolName ?? "", input: ev.toolInput ?? {}, line: ev.line, background: ev.toolInput?.run_in_background === true });
     if (ev.kind === "tool-result" && ev.ok === false && ev.toolUseId) {
@@ -860,6 +862,7 @@ function extractSession(log, opts = {}) {
     const spoke = flow.filter((f) => f.line < at && f.rec.type === "user" && f.rec.isMeta !== true && !obj(f.rec.message)?.content?.some?.((b) => obj(b)?.type === "tool_result") && textOf(obj(f.rec.message)?.content).trim()).reduce((m, f) => Math.max(m, f.line), 0);
     if (saves.some((l) => l > spoke)) ended = void 0;
   }
+  const compacted = flow.filter((f) => !inCopy(f.line) && f.rec.isCompactSummary === true).map((f) => textOf(obj(f.rec.message)?.content)).at(-1);
   const all = [...turns, ...relayed.filter((t) => !inCopy(t.line))].sort((a, b) => a.line - b.line);
   return {
     turns: all,
@@ -869,6 +872,8 @@ function extractSession(log, opts = {}) {
     unreadable: parsed.unreadable,
     helpers,
     replies: replies.filter((r) => !appLines.has(r.line)),
+    recaps,
+    ...compacted ? { compacted } : {},
     ...startedAt ? { startedAt } : {},
     ...ended ? { ended } : {},
     saves,
@@ -1340,6 +1345,8 @@ var page = (parts) => `${parts.filter(Boolean).join("\n\n")}
 var WITH_SUMMARY = { chars: 500, reply: 0 };
 var WITHOUT = { chars: 1200, reply: 4e3 };
 var HANDOFF_BYTES = 16e3;
+var NO_NOTE_BYTES = 18500;
+var GATHERED = { recaps: 3e3, recap: 350, compacted: 4500, replies: 5e3, reply: 1300 };
 var LEAST_MESSAGES = 5;
 function renderHandoff(i) {
   const { ex, redact } = i;
@@ -1351,9 +1358,11 @@ function renderHandoff(i) {
   const show = note ? WITH_SUMMARY : WITHOUT;
   const last = lastExchange(ex, redact, show.reply);
   if (last) parts.push(section("Last exchange", last));
-  const said = messageLines(i.rebuilt ? { ...ex, turns: ex.turns.map((t) => t.kind === "said" && t.images ? { ...t, images: void 0, imagesUnsaved: t.images.length } : t) } : ex, redact, false);
+  const said = messageLines(withoutFiles(i), redact, false);
+  const size = (of) => of.reduce((n, p) => n + Buffer.byteLength(p) + 2, 0);
+  if (!note) parts.push(...gathered(ex, redact, NO_NOTE_BYTES - size(parts) - size(said.map((m) => clipText(m, show.chars, (t) => t))) - 300));
   const shown = [];
-  let room = HANDOFF_BYTES - parts.reduce((n, p) => n + Buffer.byteLength(p), 0);
+  let room = (note ? HANDOFF_BYTES : NO_NOTE_BYTES) - parts.reduce((n, p) => n + Buffer.byteLength(p), 0);
   for (const m of said) {
     const cut = clipText(m, show.chars, (t) => t);
     room -= Buffer.byteLength(cut) + 2;
@@ -1366,13 +1375,44 @@ function renderHandoff(i) {
 (${left} earlier ${left === 1 ? "one is" : "ones are"} in ${i.rebuilt ? "the transcript" : "messages.md"})` : ""}`));
   return page(parts);
 }
+var withoutFiles = ({ ex, rebuilt }) => rebuilt ? { ...ex, turns: ex.turns.map((t) => t.kind === "said" && t.images ? { ...t, images: void 0, imagesUnsaved: t.images.length } : t) } : ex;
+function gathered(ex, redact, free) {
+  const upTo = (items, bytes) => {
+    const out = [];
+    for (const t of items) {
+      bytes -= Buffer.byteLength(t) + 2;
+      if (bytes < 0) break;
+      out.push(t);
+    }
+    return out;
+  };
+  const flat = (t) => t.replace(/\s+/g, " ").trim();
+  const recaps = upTo([...new Set([...ex.recaps].reverse().map((r) => `- ${clipText(flat(r.text), GATHERED.recap, redact)}`))], GATHERED.recaps);
+  const compacted = ex.compacted ? compactParts(ex.compacted, redact) : "";
+  const replies = upTo(
+    ex.replies.slice(0, -1).filter((r) => r.text.length > 600).reverse().map((r) => `- ${indent(clipText(r.text, GATHERED.reply, redact))}`),
+    Math.max(compacted ? GATHERED.replies / 2 : GATHERED.replies, free - Buffer.byteLength(recaps.join("\n") + compacted))
+  );
+  return [
+    recaps.length ? section("Where things stood as each turn ended, newest first", recaps.join("\n")) : "",
+    compacted ? section("From Claude Code's own /compact summary, written earlier in the session", compacted) : "",
+    replies.length ? section("What the agent told the user before that, newest first", replies.join("\n\n")) : ""
+  ].filter(Boolean);
+}
+function compactParts(text, redact) {
+  const body = text.replace(/^[\s\S]*?\bSummary:\s*/, "").replace(/\n+If you need specific details from before compaction[\s\S]*$/, "");
+  const parts = body.split(/\n(?=(?:#+ )?\d+\. [A-Z])/);
+  const wanted = parts.filter((p) => /^(?:#+ )?\d+\. (?:Primary|Errors|Pending)/.test(p.trim()));
+  const from = wanted.length > 1 ? wanted : [body];
+  return from.map((p) => nest(clipText(p.trim(), Math.floor(GATHERED.compacted / from.length), redact))).join("\n\n");
+}
 function renderRecord(i) {
   const { ex, redact } = i;
   return page([
     topLines(i),
     i.repo ? section("Repo when saved", repoPart(i, i.repo, i.repo.commits.length)) : "",
     section("Subagents and background tasks", helperLines(ex, redact) || "None."),
-    section("The user's messages, newest first", messageLines(ex, redact, true).join("\n\n") || "None."),
+    section("The user's messages, newest first", messageLines(withoutFiles(i), redact, true).join("\n\n") || "None."),
     section("What the agent told the user, newest first", agentLines(ex, redact) || "None.")
   ]);
 }

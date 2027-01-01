@@ -5,7 +5,7 @@ import type { HandoffInput } from './write';
 import type { Answer, Extraction, Option } from './extract';
 
 const base = (over: Partial<Extraction> = {}): Extraction =>
-  ({ turns: [], notices: [], unplaced: [], unreadable: [], helpers: [], replies: [], saves: [], scheduled: [], prs: [], ...over });
+  ({ turns: [], notices: [], unplaced: [], unreadable: [], helpers: [], replies: [], saves: [], scheduled: [], recaps: [], prs: [], ...over });
 const input = (over: Partial<HandoffInput> = {}): HandoffInput => ({
   project: 'delulu', root: '/r/delulu', savedAt: new Date(2026, 8, 15, 0, 22), transcript: '~/.claude/projects/p/abc.jsonl',
   ex: base(), repo: { folder: '/r/delulu', branch: 'main', commit: 'eeff441', uncommitted: 6, commits: [] }, redact: (t) => t, ...over,
@@ -162,7 +162,7 @@ describe('renderHandoff: short enough to load whole', () => {
     expect(out).not.toContain('ask 30 ');
     expect(out).toMatch(/\(\d+ earlier ones are in messages\.md\)/);
     expect(renderHandoff({ ...i, note: undefined })).toContain('(the rest is at line 800 of the transcript)');
-    expect(Buffer.byteLength(renderHandoff({ ...i, note: undefined }))).toBeLessThan(17_000);
+    expect(Buffer.byteLength(renderHandoff({ ...i, note: undefined }))).toBeLessThan(19_000);
     expect(out).not.toContain('Audit 1');
     expect(renderRecord(i)).toContain(many[0].text.trim());
     expect(renderRecord(i)).toContain('Audit 199');
