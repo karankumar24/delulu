@@ -12,7 +12,8 @@ Sessions like you tend to drop these, so make sure they are there:
 
 - What the user said about each thing they were shown: their verdict in their own words, how sure they were and what they had actually seen. If they never reacted, say so.
 - What is finished and should not be done or checked again, and what they like and want left alone.
-- Each thing turned down, dropped or undone: who decided, why, and how far that reaches.
+- Each thing turned down, dropped or undone: who decided, the reason given at the time, and how far that reaches.
+- What you found out: the biggest problems and what caused them, what tests and measurements showed with their numbers, and what was believed first and then proved wrong.
 - Limits the user set, with their exact scope, and yeses that are not carried out yet.
 - How you two were working: what they leave to you, how they want things shown and said, the tools and helpers they want used or avoided, and what annoyed them.
 - Work in other chats that this one depends on or must not disturb.

@@ -1091,6 +1091,31 @@ function nameWords(raw) {
 function nameInTitle(text) {
   return text.match(/^# (.+?) · .* handoff · saved /m)?.[1];
 }
+function edits(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => Array.from({ length: b.length + 1 }, (_2, j) => i && j ? 0 : i + j));
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+    }
+  }
+  return d[a.length][b.length];
+}
+function nameDistance(typed, name) {
+  const left = name.split(" ");
+  const words = typed.split(" ");
+  if (words.length > left.length || left.length - words.length > 1 || words.length === 1 && left.length > 1) return void 0;
+  let off = (left.length - words.length) * 3;
+  let exact = 0;
+  for (const w of words) {
+    const near = left.map((n, at) => ({ at, by: edits(w, n) })).sort((a, b) => a.by - b.by)[0];
+    if (near.by > (w.length < 3 ? 0 : w.length < 8 ? 1 : 2)) return void 0;
+    if (!near.by) exact++;
+    off += near.by;
+    left.splice(near.at, 1);
+  }
+  return exact || words.some((w) => w.length > 5) ? off : void 0;
+}
 
 // src/cli/resolve-log.ts
 import { homedir as homedir2 } from "node:os";
@@ -1469,7 +1494,10 @@ function main() {
   const q = nameWords(said);
   const away = q && !saves.some((h) => h.name === q) ? allSaves().filter((h) => h.name === q) : [];
   if (new Set(away.map((h) => h.project)).size > 1) return say(["Several folders have a handoff with that name. Ask the user which, then resume from that folder:", ...away.slice(0, ROWS).map((h) => `${row(h, now)} \xB7 ${short(h.project)}`)].join("\n"));
-  const named = away[0] ? { save: away[0], rest: "" } : q ? match(said, saves, now) : void 0;
+  const exact = away[0] ? { save: away[0], rest: "" } : q ? match(said, saves, now) : void 0;
+  const close = q && !exact ? closest(q, saves) : [];
+  if (close.length > 1) return say([`No handoff is called "${q}". These are equally close. Ask the user which, then load it with ${script()} "<name>":`, ...close.slice(0, ROWS).map((h) => `${row(h, now)} \xB7 ${short(h.project)}`)].join("\n"));
+  const named = exact ?? (close[0] ? { save: close[0], rest: "" } : void 0);
   if (mode === "list" || !saves.length && !named) {
     const shown = saves.slice(0, ROWS);
     const rest = allSaves().filter((h) => !saves.some((s) => s.file === h.file)).slice(0, ROWS - shown.length);
@@ -1486,12 +1514,14 @@ function main() {
   const text = readFileSync5(chosen.file, "utf8");
   const w = savedWhen(chosen.created, now);
   const out = [`delulu resume: ${chosen.name ? `${chosen.name}, saved` : "handoff saved"} ${w.day} at ${w.time} (${w.age}). It is now ${clockNow(now)}.`];
+  if (close.length) out.push(`No handoff is called "${q}", so this is the closest name. Tell the user which one was loaded. If those words were an instruction and not a name, follow them.`);
   if (!saves.includes(chosen)) out.push(`It was saved in another folder: ${short(chosen.project)}. This session is in ${short(here)}.`);
   const since = sinceSave(here, text);
   if (since) out.push(since);
   const missing = [unsaved(root, chosen.created, saves), keptGoing(text, chosen.created)].filter(Boolean).join("\n");
   if (missing) out.push(missing);
   if (added) out.push(`When resuming, the user added: ${added.length > 2e3 ? `${added.slice(0, 2e3)}\u2026` : added}`);
+  if (!named && /^\S+ \S+(?: \S+)?$/.test(q)) out.push("No handoff has that name, so this is the newest. If the user meant a name, tell them so.");
   const others = saves.filter((h) => h !== chosen && h.session !== chosen.session && now.getTime() - h.created < 14 * 864e5).slice(0, 5);
   if (others.length && !named) out.push(`Other recent handoffs here${added ? ", if the user's words fit one of them better" : ""} (load with ${script()} "<name>"):`, ...others.map((h) => row(h, now)));
   out.push(
@@ -1513,6 +1543,17 @@ function match(said, saves, now) {
   if (whole) return { save: whole, rest: "" };
   const start = saves.filter((h) => h.name?.includes(" ") && q.startsWith(`${h.name} `)).sort((a, b) => b.name.length - a.name.length)[0];
   return start ? { save: start, rest: said } : void 0;
+}
+function closest(q, saves) {
+  for (const from of [saves, allSaves()]) {
+    const near = from.flatMap((h) => {
+      const off = h.name ? nameDistance(q, h.name) : void 0;
+      return off === void 0 ? [] : [{ h, off }];
+    });
+    const best = near.filter((n) => n.off === Math.min(...near.map((m) => m.off))).map((n) => n.h);
+    if (best.length) return best.filter((h, k) => best.findIndex((b) => b.name === h.name && b.project === h.project) === k);
+  }
+  return [];
 }
 function dayNames(h, now) {
   const bare = nameWords(savedWhen(h.created, now).day).replace(/ \d{4}$/, "");
@@ -1628,33 +1669,55 @@ function keptGoing(text, savedAt) {
   if (!after.length) return "";
   return `Heads up: the saved session kept going after it was saved: ${after.length} more message${after.length === 1 ? "" : "s"} from the user, from line ${after[0]} of its transcript. That work is not in this handoff.`;
 }
-function find(said, saves) {
-  const words = said.toLowerCase().split(/\s+/).filter(Boolean);
-  if (!words.length) return say("delulu find: give the words to look for.");
-  const now = /* @__PURE__ */ new Date();
-  const out = [];
-  const seen = /* @__PURE__ */ new Set();
-  let chars = 0;
-  let more = 0;
-  for (const h of saves) {
-    const files = ["handoff.md", "messages.md"].map((f) => join7(h.dir, f)).filter(existsSync4);
-    for (const entry of files.flatMap((f) => readFileSync5(f, "utf8").split(/\n+(?=- |#)/))) {
-      const low = entry.toLowerCase();
-      if (!words.every((x) => low.includes(x)) || seen.has(entry)) continue;
-      seen.add(entry);
-      const at = Math.max(0, low.indexOf(words[0]) - HIT_CHARS / 3);
-      const hit = `[${h.name ? `${h.name}, ${savedWhen(h.created, now).day}` : label(h, now)}] ${entry.length > HIT_CHARS ? `${at ? "\u2026" : ""}${entry.slice(at, at + HIT_CHARS)}\u2026` : entry}`;
-      if (chars + hit.length + 2 > FIND_CHARS - 60) {
-        more++;
-        continue;
-      }
-      chars += hit.length + 2;
-      out.push(hit);
+function bestPart(low, worth) {
+  let best = { at: 0, score: 0 };
+  for (const x of worth.keys()) {
+    for (let k = low.indexOf(x), tries = 0; k !== -1 && tries < 50; k = low.indexOf(x, k + x.length), tries++) {
+      const at = low.length > HIT_CHARS ? Math.max(0, Math.round(k - HIT_CHARS / 3)) : 0;
+      const part = low.slice(at, at + HIT_CHARS);
+      const score = [...worth].reduce((sum, [w, v]) => sum + (part.includes(w) ? v : 0), 0);
+      if (score > best.score) best = { at, score };
     }
   }
-  say(out.length ? `${out.join("\n\n")}${more ? `
+  return best;
+}
+function find(said, saves) {
+  const words = [...new Set(said.toLowerCase().split(/\s+/).filter(Boolean))];
+  if (!words.length) return say("delulu find: give the words to look for.");
+  const now = /* @__PURE__ */ new Date();
+  const seen = /* @__PURE__ */ new Set();
+  const entries = saves.flatMap((h) => ["handoff.md", "messages.md"].map((f) => join7(h.dir, f)).filter(existsSync4).flatMap((f) => readFileSync5(f, "utf8").split(/\n+(?=- |#)/)).filter((text) => !seen.has(text) && seen.add(text)).map((text) => ({ h, text, low: text.toLowerCase() })));
+  const asked = words.join(" ").slice(0, 200);
+  let worth = new Map(words.map((x) => [x, 1]));
+  let hits = entries.filter((e) => words.every((x) => e.low.includes(x)));
+  let head = "";
+  if (!hits.length) {
+    const bare = [...new Set(words.map((x) => x.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")).filter(Boolean))].slice(0, 40);
+    worth = new Map(bare.map((x) => [x, entries.filter((e) => e.low.includes(x)).length]).filter(([, n]) => n).map(([x, n]) => [x, Math.log(1 + entries.length / n)]));
+    const total = (low) => [...worth].reduce((sum, [x, v]) => sum + (low.includes(x) ? v : 0), 0);
+    const least = [...worth.values()].reduce((sum, v) => sum + v, 0) / 2;
+    const helper = (e) => Number(/^- (?:Subagent|Workflow|Background command) "/.test(e.text));
+    hits = entries.filter((e) => worth.size && total(e.low) >= least).map((e) => ({ ...e, score: bestPart(e.low, worth).score })).sort((a, b) => helper(a) - helper(b) || b.score - a.score);
+    if (hits.length) head = `Nothing saved holds all of: ${asked}. The closest, best first:
 
-(${more} more: use more words)` : ""}` : `delulu find: nothing saved for this project holds all of: ${words.join(" ").slice(0, 200)}. Try fewer words.`);
+`;
+  }
+  const out = [];
+  let chars = head.length;
+  let more = 0;
+  for (const { h, text, low } of hits) {
+    const { at } = bestPart(low, worth);
+    const hit = `[${h.name ? `${h.name}, ${savedWhen(h.created, now).day}` : label(h, now)}] ${text.length > HIT_CHARS ? `${at ? "\u2026" : ""}${text.slice(at, at + HIT_CHARS)}\u2026` : text}`;
+    if (chars + hit.length + 2 > FIND_CHARS - 60) {
+      more++;
+      continue;
+    }
+    chars += hit.length + 2;
+    out.push(hit);
+  }
+  say(out.length ? `${head}${out.join("\n\n")}${more ? `
+
+(${more} more: use ${head ? "other" : "more"} words)` : ""}` : `delulu find: nothing saved for this project holds any of: ${asked}. Try other words.`);
 }
 function recover(said, root, here, saves) {
   const path = said.replace(/^~/, homedir6());

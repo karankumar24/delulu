@@ -11,7 +11,7 @@ import { clockNow, savedWhen } from './dates';
 import { isProgram } from './entry';
 import { extractSession } from './extract';
 import { ERROR_CHARS, FIND_CHARS, HIT_CHARS, RESUME_BYTES, ROWS } from './limits';
-import { nameWords } from './name';
+import { nameDistance, nameWords } from './name';
 import { projectSlugs, projectsDir, sessionFolder } from './resolve-log';
 import { sessionInput } from './session';
 import { allSaves, projectRoot, projectSaves } from './store';
@@ -53,7 +53,10 @@ function main(): void {
   const q = nameWords(said);
   const away = q && !saves.some((h) => h.name === q) ? allSaves().filter((h) => h.name === q) : [];
   if (new Set(away.map((h) => h.project)).size > 1) return say(['Several folders have a handoff with that name. Ask the user which, then resume from that folder:', ...away.slice(0, ROWS).map((h) => `${row(h, now)} · ${short(h.project)}`)].join('\n'));
-  const named = away[0] ? { save: away[0], rest: '' } : q ? match(said, saves, now) : undefined;
+  const exact = away[0] ? { save: away[0], rest: '' } : q ? match(said, saves, now) : undefined;
+  const close = q && !exact ? closest(q, saves) : [];
+  if (close.length > 1) return say([`No handoff is called "${q}". These are equally close. Ask the user which, then load it with ${script()} "<name>":`, ...close.slice(0, ROWS).map((h) => `${row(h, now)} · ${short(h.project)}`)].join('\n'));
+  const named = exact ?? (close[0] ? { save: close[0], rest: '' } : undefined);
   if (mode === 'list' || (!saves.length && !named)) {
     const shown = saves.slice(0, ROWS);
     const rest = allSaves().filter((h) => !saves.some((s) => s.file === h.file)).slice(0, ROWS - shown.length);
@@ -67,12 +70,15 @@ function main(): void {
   const text = readFileSync(chosen.file, 'utf8');
   const w = savedWhen(chosen.created, now);
   const out = [`delulu resume: ${chosen.name ? `${chosen.name}, saved` : 'handoff saved'} ${w.day} at ${w.time} (${w.age}). It is now ${clockNow(now)}.`];
+  if (close.length) out.push(`No handoff is called "${q}", so this is the closest name. Tell the user which one was loaded. If those words were an instruction and not a name, follow them.`);
   if (!saves.includes(chosen)) out.push(`It was saved in another folder: ${short(chosen.project)}. This session is in ${short(here)}.`);
   const since = sinceSave(here, text);
   if (since) out.push(since);
   const missing = [unsaved(root, chosen.created, saves), keptGoing(text, chosen.created)].filter(Boolean).join('\n');
   if (missing) out.push(missing);
   if (added) out.push(`When resuming, the user added: ${added.length > 2000 ? `${added.slice(0, 2000)}…` : added}`);
+  // Names are two or three words, so words that few may have been meant as one.
+  if (!named && /^\S+ \S+(?: \S+)?$/.test(q)) out.push('No handoff has that name, so this is the newest. If the user meant a name, tell them so.');
   const others = saves.filter((h) => h !== chosen && h.session !== chosen.session && now.getTime() - h.created < 14 * 86_400_000).slice(0, 5);
   if (others.length && !named) out.push(`Other recent handoffs here${added ? ", if the user's words fit one of them better" : ''} (load with ${script()} "<name>"):`, ...others.map((h) => row(h, now)));
 
@@ -95,6 +101,18 @@ function match(said: string, saves: Saved[], now: Date): { save: Saved; rest: st
   // A name of one word is too likely to be the start of an ordinary sentence.
   const start = saves.filter((h) => h.name?.includes(' ') && q.startsWith(`${h.name} `)).sort((a, b) => b.name!.length - a.name!.length)[0];
   return start ? { save: start, rest: said } : undefined;
+}
+
+/** The saves whose name the user most likely mistyped: this folder's first, then any folder's. More than
+ * one comes back only when different names, or different folders, are equally close. */
+function closest(q: string, saves: Saved[]): Saved[] {
+  for (const from of [saves, allSaves()]) {
+    const near = from.flatMap((h) => { const off = h.name ? nameDistance(q, h.name) : undefined; return off === undefined ? [] : [{ h, off }]; });
+    const best = near.filter((n) => n.off === Math.min(...near.map((m) => m.off))).map((n) => n.h);
+    // Newest first, so a name saved twice in one folder loads its latest.
+    if (best.length) return best.filter((h, k) => best.findIndex((b) => b.name === h.name && b.project === h.project) === k);
+  }
+  return [];
 }
 
 /** `sep 15` and `sep 15 2026`: the year shows only when it is not this one, so both must work. */
@@ -211,30 +229,58 @@ function keptGoing(text: string, savedAt: number): string {
   return `Heads up: the saved session kept going after it was saved: ${after.length} more message${after.length === 1 ? '' : 's'} from the user, from line ${after[0]} of its transcript. That work is not in this handoff.`;
 }
 
-/** Entries of every save here that hold all the words, newest save first, each with its save's date: the
- * same thing can be said twice, and the later one counts. */
-function find(said: string, saves: Saved[]): void {
-  const words = said.toLowerCase().split(/\s+/).filter(Boolean);
-  if (!words.length) return say('delulu find: give the words to look for.');
-  const now = new Date();
-  const out: string[] = [];
-  const seen = new Set<string>();
-  let chars = 0;
-  let more = 0;
-  for (const h of saves) {
-    const files = ['handoff.md', 'messages.md'].map((f) => join(h.dir, f)).filter(existsSync);
-    for (const entry of files.flatMap((f) => readFileSync(f, 'utf8').split(/\n+(?=- |#)/))) {
-      const low = entry.toLowerCase();
-      if (!words.every((x) => low.includes(x)) || seen.has(entry)) continue;
-      seen.add(entry);
-      const at = Math.max(0, low.indexOf(words[0]) - HIT_CHARS / 3);
-      const hit = `[${h.name ? `${h.name}, ${savedWhen(h.created, now).day}` : label(h, now)}] ${entry.length > HIT_CHARS ? `${at ? '…' : ''}${entry.slice(at, at + HIT_CHARS)}…` : entry}`;
-      if (chars + hit.length + 2 > FIND_CHARS - 60) { more++; continue; }
-      chars += hit.length + 2;
-      out.push(hit);
+/** The part of an entry that holds the most of the words, by what each is worth, and how much that is. */
+function bestPart(low: string, worth: Map<string, number>): { at: number; score: number } {
+  let best = { at: 0, score: 0 };
+  for (const x of worth.keys()) {
+    for (let k = low.indexOf(x), tries = 0; k !== -1 && tries < 50; k = low.indexOf(x, k + x.length), tries++) {
+      const at = low.length > HIT_CHARS ? Math.max(0, Math.round(k - HIT_CHARS / 3)) : 0;
+      const part = low.slice(at, at + HIT_CHARS);
+      const score = [...worth].reduce((sum, [w, v]) => sum + (part.includes(w) ? v : 0), 0);
+      if (score > best.score) best = { at, score };
     }
   }
-  say(out.length ? `${out.join('\n\n')}${more ? `\n\n(${more} more: use more words)` : ''}` : `delulu find: nothing saved for this project holds all of: ${words.join(' ').slice(0, 200)}. Try fewer words.`);
+  return best;
+}
+
+/** Entries of every save here that hold all the words, newest save first, each with its save's date: the
+ * same thing can be said twice, and the later one counts. When none holds them all, the ones that come
+ * closest, with a word that is rare in the saves counting for more than a common one, and what was said
+ * before the list of helpers. */
+function find(said: string, saves: Saved[]): void {
+  const words = [...new Set(said.toLowerCase().split(/\s+/).filter(Boolean))];
+  if (!words.length) return say('delulu find: give the words to look for.');
+  const now = new Date();
+  const seen = new Set<string>();
+  const entries = saves.flatMap((h) => ['handoff.md', 'messages.md'].map((f) => join(h.dir, f)).filter(existsSync)
+    .flatMap((f) => readFileSync(f, 'utf8').split(/\n+(?=- |#)/))
+    .filter((text) => !seen.has(text) && seen.add(text))
+    .map((text) => ({ h, text, low: text.toLowerCase() })));
+  const asked = words.join(' ').slice(0, 200);
+  let worth = new Map(words.map((x) => [x, 1]));
+  let hits = entries.filter((e) => words.every((x) => e.low.includes(x)));
+  let head = '';
+  if (!hits.length) {
+    const bare = [...new Set(words.map((x) => x.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')).filter(Boolean))].slice(0, 40);
+    worth = new Map(bare.map((x) => [x, entries.filter((e) => e.low.includes(x)).length] as const).filter(([, n]) => n).map(([x, n]) => [x, Math.log(1 + entries.length / n)]));
+    const total = (low: string) => [...worth].reduce((sum, [x, v]) => sum + (low.includes(x) ? v : 0), 0);
+    const least = [...worth.values()].reduce((sum, v) => sum + v, 0) / 2;
+    const helper = (e: { text: string }) => Number(/^- (?:Subagent|Workflow|Background command) "/.test(e.text));
+    hits = entries.filter((e) => worth.size && total(e.low) >= least).map((e) => ({ ...e, score: bestPart(e.low, worth).score }))
+      .sort((a, b) => helper(a) - helper(b) || b.score - a.score);
+    if (hits.length) head = `Nothing saved holds all of: ${asked}. The closest, best first:\n\n`;
+  }
+  const out: string[] = [];
+  let chars = head.length;
+  let more = 0;
+  for (const { h, text, low } of hits) {
+    const { at } = bestPart(low, worth);
+    const hit = `[${h.name ? `${h.name}, ${savedWhen(h.created, now).day}` : label(h, now)}] ${text.length > HIT_CHARS ? `${at ? '…' : ''}${text.slice(at, at + HIT_CHARS)}…` : text}`;
+    if (chars + hit.length + 2 > FIND_CHARS - 60) { more++; continue; }
+    chars += hit.length + 2;
+    out.push(hit);
+  }
+  say(out.length ? `${head}${out.join('\n\n')}${more ? `\n\n(${more} more: use ${head ? 'other' : 'more'} words)` : ''}` : `delulu find: nothing saved for this project holds any of: ${asked}. Try other words.`);
 }
 
 /** A handoff rebuilt by code alone from a session nobody saved. */

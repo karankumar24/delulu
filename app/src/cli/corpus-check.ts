@@ -247,8 +247,12 @@ for (const project of readdirSync(root, { withFileTypes: true }).filter((d) => d
       // A continued session's record can still hold the last prompt of the session it copied.
       const fromCopy = !!ex.copied && delivered.some((d) => !own(d.line) && flat(d.text).startsWith(lp));
       // The app's own turns update it too: a /loop wake-up, or a notice it wrote.
+      // It is written a moment after the message, so one sent just before a session stops may never reach it.
+      const recordedAt = recs.reduce((at, r, k) => (r?.type === 'last-prompt' && str(r.lastPrompt) ? k + 1 : at), 0);
+      const atRecord = ordered.filter((s) => s.line < recordedAt).at(-1);
+      const notYet = !!atRecord && !!last && last.line > recordedAt && flat(atRecord.text).startsWith(lp);
       const wokeWith = (p: string) => delivered.some((d) => d.app && flat(d.text).startsWith(p));
-      if (BARE_COMMAND.test(lp) || (last && (flat(last.text).startsWith(lp) || flat(last.text.replace(/Pasted, not typed:\n/g, '').replace(/^> /gm, '')).startsWith(lp))) || sameTurn || fromCopy || wokeWith(lp)) pass('last prompt matches');
+      if (BARE_COMMAND.test(lp) || (last && (flat(last.text).startsWith(lp) || flat(last.text.replace(/Pasted, not typed:\n/g, '').replace(/^> /gm, '')).startsWith(lp))) || sameTurn || notYet || fromCopy || wokeWith(lp)) pass('last prompt matches');
       else fail('last prompt matches', sid, `app says "${clip(lp, 60)}", last carried is ${last ? `"${clip(last.text, 60)}" (L${last.line})` : 'nothing'}`);
     }
 
