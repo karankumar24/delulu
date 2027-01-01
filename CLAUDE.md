@@ -20,7 +20,7 @@ The `delulu` marketplace is the directory of your local clone of this repo. Afte
 
 ## Constraints
 - A handoff covers only the session it saves; nothing is copied from older handoffs.
-- A save is never deleted or replaced by delulu, and lives in `~/.delulu`, never in the project. `.delulu-handoff/` is read only, for saves made before 2027.
+- A save lives in `~/.delulu`, never in the project, and delulu never deletes one. Each session has one: handing off again updates it, keeps its name, and puts the version before in its `earlier/` folder. A summary under half the size of the one it would replace is refused unless `--add` or `--replace` says so. `.delulu-handoff/` is read only, for saves made before 2027.
 - delulu exists to keep the new window clear: every command's output has a ceiling in `limits.ts`, with a test. What does not fit is searched with `--find`, never read whole.
 - A full window cannot run the save at all ("Prompt is too long"), so a session nobody saved must come back well from its transcript alone: last reply, the app's recap of each turn, its last `/compact` summary, the agent's fuller replies, then the user's words. `--find --session` searches it.
 - The save refuses while background work is unfinished. An instruction alone did not stop agents saving early.

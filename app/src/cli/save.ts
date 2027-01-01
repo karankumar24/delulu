@@ -1,10 +1,10 @@
 // delulu handoff: saves this session for the next one. The agent sends its note on standard input, so
-// one call saves everything and no draft is left lying around. Each save is a new folder that appears
-// whole or not at all, and nothing ever deletes or replaces an earlier one.
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+// one call saves everything and no draft is left lying around. Each session has one save, a folder that
+// appears whole or not at all. Handing off again updates it, and the version before is kept inside it.
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { repoKey } from '../transcript/repo-key';
-import { handoffLabel } from './dates';
+import { clockNow, handoffLabel } from './dates';
 import { isProgram } from './entry';
 import type { Extraction } from './extract';
 import { ERROR_CHARS, NOTE_BYTES, ROWS } from './limits';
@@ -14,12 +14,15 @@ import { resolveLog, sessionFolder } from './resolve-log';
 import { sessionInput } from './session';
 import { projectRoot, projectSaves, projectStore } from './store';
 import type { HandoffInput } from './write';
-import { imageFiles, renderHandoff, renderRecord, unfinished } from './write';
+import { imageFiles, noteIn, renderHandoff, renderRecord, unfinished } from './write';
 
 const stamp = (d: Date) => {
   const p = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`;
 };
+
+/** A summary this much shorter than the one it would replace is more likely only what is new. */
+const isThin = (note: string, old: string): boolean => Buffer.byteLength(old) > 1000 && Buffer.byteLength(note) < Buffer.byteLength(old) / 2;
 
 /** The first rows of a list, and how many were left out. */
 const some = (rows: string[]): string[] => (rows.length <= ROWS ? rows : [...rows.slice(0, ROWS), `(and ${rows.length - ROWS} more)`]);
@@ -68,36 +71,75 @@ function main(): void {
   }
   if (!note) { try { note = readFileSync(held, 'utf8'); } catch { /* none kept */ } }
 
+  // Handing off again from the same session updates its save.
+  const mine = () => projectSaves(root).find((s) => s.session === basename(log, '.jsonl') && s.dir.startsWith(base));
+  const before = mine();
+  const old = before ? noteIn(readFileSync(before.file, 'utf8')) : '';
+  const kept = !!old && !note;
+  if (kept) note = `Written ${clockNow(new Date(before!.created))}. What came after is only in the messages below.\n\n${old.replace(/^Written [^\n]*\. What came after is only in the messages below\.\n+/, '')}`;
+  else if (old && argv.includes('--add')) {
+    note = `### Added ${clockNow(new Date())}, after the summary below. Where they differ, this is right\n${note}\n\n### The summary before that\n${old}`;
+    const both = Buffer.byteLength(note);
+    if (both > NOTE_BYTES) return fail(`not saved yet: with this added the summary is ${both.toLocaleString('en')} bytes, and the next session loads all of it. Send the whole summary again, old and new in one, in 12,000.`);
+  } else if (isThin(note, old) && !argv.includes('--replace')) {
+    openStore(base);
+    writeFileSync(held, note, { mode: 0o600 });
+    return fail([`not saved yet: this session already has a handoff${before!.name ? `, ${before!.name}` : ''}, and this summary is much shorter than the one in it, which it would replace.`,
+      'Send the whole summary again, old and new in one. Or send the same command with no summary and --add after the name to put this one on top of the old, or --replace if the short one is all that is needed.'].join('\n'));
+  }
+
   const cleaned = handoffName(redact(given));
   openStore(base);
   const draft = mkdtempSync(join(base, '.saving-'));
   const missed = writeImages(draft, ex);
   // Two windows can save at once. The name and the time are settled one save at a time.
-  const { name, folder, now } = oneAtATime(base, () => {
+  const { name, folder, now, updated } = oneAtATime(base, () => {
     const saves = projectSaves(root);
+    const last = mine();
     // Never earlier than the last save, or a clock set back would make this one look old.
     const at = new Date(Math.max(new Date().getTime(), (saves.find((s) => s.dir.startsWith(base))?.created ?? 0) + 1));
     const taken = new Set(saves.filter((s) => s.session !== basename(log, '.jsonl')).map((s) => s.name));
-    let unique = cleaned;
-    for (let n = 2; cleaned && taken.has(nameWords(unique)); n++) unique = `${cleaned} ${n}`;
+    // An updated handoff keeps the name the user already knows.
+    let unique = last?.name ?? cleaned;
+    for (let n = 2; !last?.name && cleaned && taken.has(nameWords(unique)); n++) unique = `${cleaned} ${n}`;
     const input: HandoffInput = { ...session, savedAt: at, ...(unique ? { name: unique } : {}), ...(note ? { note } : {}) };
     writeFileSync(join(draft, 'handoff.md'), renderHandoff(input), { mode: 0o600 });
     writeFileSync(join(draft, 'messages.md'), renderRecord(input), { mode: 0o600 });
+    if (last) { update(last.dir, draft, last.created); return { name: unique, folder: last.folder, now: at, updated: true }; }
     let to = stamp(at);
     for (let n = 2; existsSync(join(base, to)); n++) to = `${stamp(at)}-${n}`;
     renameSync(draft, join(base, to));
-    return { name: unique, folder: to, now: at };
+    return { name: unique, folder: to, now: at, updated: false };
   });
 
   rmSync(held, { force: true });
+  // The first line stays the same for both: it is how a transcript shows that a save finished.
   const lines = [`delulu saved this session: ${name || handoffLabel(folder, now)}`];
+  if (updated) lines.push('This updated the handoff this session already had. The version before is kept inside it.');
   if (name) lines.push(`Load it from any folder with: /delulu:resume ${name}`);
+  if (kept) lines.push('No new summary was sent, so it keeps the one it had, with the newest messages and git.');
   if (!note) lines.push('No summary was written, so the next session gets the user\'s messages without one. Send the summary on standard input to add it.');
   if (running.length) lines.push('Still running, and not in this save when it finishes:', ...some(running));
   if (ex.scheduled.length) lines.push('Still scheduled:', ...some(ex.scheduled.map((s) => `- ${clipText(s.what, 160, redact)}`)));
   if (ex.unreadable.length) lines.push(`${ex.unreadable.length} line(s) of the transcript could not be read.`);
   if (missed) lines.push(`${missed} image(s) could not be saved.`);
   process.stdout.write(`${lines.join('\n')}\n`);
+}
+
+/** Puts a new version in a save's folder. The version before is set aside first, and the handoff itself goes
+ * in last, so stopping halfway leaves the old one loading. */
+function update(dir: string, draft: string, savedAt: number): void {
+  const earlier = join(dir, 'earlier');
+  mkdirSync(earlier, { recursive: true, mode: 0o700 });
+  let to = stamp(new Date(savedAt));
+  for (let n = 2; existsSync(join(earlier, `${to}.md`)); n++) to = `${stamp(new Date(savedAt))}-${n}`;
+  copyFileSync(join(dir, 'handoff.md'), join(earlier, `${to}.md`));
+  if (existsSync(join(draft, 'images'))) {
+    mkdirSync(join(dir, 'images'), { recursive: true, mode: 0o700 });
+    for (const f of readdirSync(join(draft, 'images'))) renameSync(join(draft, 'images', f), join(dir, 'images', f));
+  }
+  for (const f of ['messages.md', 'handoff.md']) renameSync(join(draft, f), join(dir, f));
+  rmSync(draft, { recursive: true, force: true });
 }
 
 /** Makes the project's folder in the store, for its owner only. */

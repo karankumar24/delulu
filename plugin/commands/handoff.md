@@ -20,6 +20,8 @@ Sessions like you tend to drop these, so make sure they are there:
 
 If something was never settled, say that instead of guessing. Leave out what git or the code already shows.
 
+If this session was handed off before, this updates that handoff: write the whole summary again, old and new in one.
+
 Send it all in this one command, and show the user what it prints. The name is 2 or 3 plain lowercase words for what the session was about, like `checkout page fix`.
 
 ```

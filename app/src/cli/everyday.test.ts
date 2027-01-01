@@ -231,7 +231,7 @@ it('displayed day', () => {
   clock('2026-06-03T23:00:00Z');
   save(log([user('go')]), 'first version', 'TARGET');
   clock('2026-06-05T01:00:00Z');
-  save(log([user('go')]), 'next version', 'NEW');
+  save(log([user('go')], repo, 'session-2'), 'next version', 'NEW');
   env.TZ = 'Australia/Melbourne';
   expect(resume('', '--list')).toContain('first version · Jun 4');
   expect(resume('Jun 4')).toContain('TARGET');

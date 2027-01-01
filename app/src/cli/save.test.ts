@@ -60,12 +60,74 @@ describe('save', () => {
     expect(statSync(saves(repo)[0].file).mode & 0o777).toBe(0o600);
   });
 
-  it('never deletes or replaces an earlier save, however thin or many the later ones are', () => {
+  it('handing off again updates the same handoff, and keeps what it said before', () => {
+    const { repo, log } = setup([user('fix the footer')]);
+    run(repo, log, 'footer fix', 'Decided: keep Postgres, because of the 3 a.m. outage.');
+    const first = saves(repo)[0];
+    write(log, [user('fix the footer'), user('and make it blue')]);
+    const r = run(repo, log, 'blue footer', 'Postgres stays. The footer is blue now.');
+    expect(r.stdout).toBe('delulu saved this session: footer fix\nThis updated the handoff this session already had. The version before is kept inside it.\nLoad it from any folder with: /delulu:resume footer fix\n');
+    expect(saves(repo)).toHaveLength(1);
+    expect(saves(repo)[0].dir).toBe(first.dir);
+    expect(saves(repo)[0].created).toBeGreaterThan(first.created);
+    expect(newest(repo)).toContain('The footer is blue now.');
+    expect(newest(repo)).toContain('- and make it blue');
+    expect(newest(repo)).not.toContain('3 a.m. outage');
+    expect(newest(repo, 'messages.md')).toContain('- and make it blue');
+    const kept = readdirSync(join(first.dir, 'earlier'));
+    expect(kept).toHaveLength(1);
+    expect(readFileSync(join(first.dir, 'earlier', kept[0]), 'utf8')).toContain('3 a.m. outage');
+    expect(statSync(join(first.dir, 'earlier', kept[0])).mode & 0o777).toBe(0o600);
+  });
+
+  it('keeps every version, and never touches the handoff of another session', () => {
     const { repo, log } = setup([user('go')]);
-    run(repo, log, 'ladder fix', 'Decided: keep Postgres, because of the 3 a.m. outage.');
-    for (let k = 0; k < 17; k++) run(repo, log, 'camera swap', k % 2 ? 'Done.' : '');
-    expect(saves(repo)).toHaveLength(18);
-    expect(saves(repo).map((s) => readFileSync(s.file, 'utf8')).join()).toContain('3 a.m. outage');
+    const other = write(join(dirname(log), 'bbbbbbbb-2.jsonl'), [user('another window')]);
+    run(repo, other, 'ladder fix', 'The ladder.');
+    for (let k = 0; k < 17; k++) run(repo, log, 'camera swap', `Version ${k}.`);
+    expect(saves(repo).map((s) => s.name).sort()).toEqual(['camera swap', 'ladder fix']);
+    expect(newest(repo)).toContain('Version 16.');
+    const dir = saves(repo)[0].dir;
+    expect(readdirSync(join(dir, 'earlier')).map((f) => readFileSync(join(dir, 'earlier', f), 'utf8').match(/Version (\d+)\./)![1]).map(Number).sort((a, b) => a - b)).toEqual(Array.from({ length: 16 }, (_, k) => k));
+    expect(readdirSync(dirname(dir)).filter((f) => f.startsWith('.'))).toEqual([]);
+  });
+
+  const LONG = `### Shop\n${'- decided something worth keeping\n'.repeat(60)}\n\`\`\`\n\n## Repo notes\n\`\`\`\n- the last line`;
+  const more = (repo: string, log: string, note: string, ...flags: string[]) => spawnSync('node', [SAVE, 'shop', ...flags, '--repo', repo, '--log', log], { encoding: 'utf8', env: env(), input: note });
+  it('does not let a short note wipe a long summary, and can put it on top instead', () => {
+    const { repo, log } = setup([user('go')]);
+    run(repo, log, 'shop', LONG);
+    const r = run(repo, log, 'shop', 'The sign is red.');
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('this session already has a handoff, shop, and this summary is much shorter');
+    expect(newest(repo)).not.toContain('The sign is red.');
+    expect(more(repo, log, '', '--add').status).toBe(0);
+    const out = newest(repo);
+    expect(out.indexOf('The sign is red.')).toBeLessThan(out.indexOf('decided something worth keeping'));
+    expect(out).toContain('- the last line');
+    expect(out).toContain('Where they differ, this is right');
+    expect(saves(repo)).toHaveLength(1);
+    expect(more(repo, log, 'Only this now.', '--replace').status).toBe(0);
+    expect(newest(repo)).not.toContain('decided something worth keeping');
+  });
+
+  it('refuses an addition that would make the summary too long, and saves nothing', () => {
+    const { repo, log } = setup([user('go')]);
+    run(repo, log, 'shop', 'word '.repeat(2800));
+    const before = newest(repo);
+    expect(more(repo, log, 'more '.repeat(600), '--add').stdout).toMatch(/not saved yet: with this added the summary is 1\d,\d{3} bytes/);
+    expect(newest(repo)).toBe(before);
+  });
+
+  it('with no new summary it keeps the one it had, says how old that is, and adds the newest messages', () => {
+    const { repo, log } = setup([user('go')]);
+    run(repo, log, 'shop', LONG);
+    write(log, [user('go'), user('one more thing')]);
+    for (let k = 0; k < 2; k++) expect(run(repo, log, 'shop').stdout).toContain('keeps the one it had');
+    const out = newest(repo);
+    expect(out).toContain('- the last line');
+    expect(out).toContain('- one more thing');
+    expect(out.match(/What came after is only in the messages below/g)).toHaveLength(1);
   });
 
   it("gives another session's name a number, and lets the same session keep its own", () => {
