@@ -22,6 +22,7 @@ The `delulu` marketplace is the directory of your local clone of this repo. Afte
 - A handoff covers only the session it saves; nothing is copied from older handoffs.
 - A save is never deleted or replaced by delulu, and lives in `~/.delulu`, never in the project. `.delulu-handoff/` is read only, for saves made before 2027.
 - delulu exists to keep the new window clear: every command's output has a ceiling in `limits.ts`, with a test. What does not fit is searched with `--find`, never read whole.
+- A full window cannot run the save at all ("Prompt is too long"), so a session nobody saved must come back well from its transcript alone: last reply, the app's recap of each turn, its last `/compact` summary, the agent's fuller replies, then the user's words. `--find --session` searches it.
 - The save refuses while background work is unfinished. An instruction alone did not stop agents saving early.
 - `messages.md` keeps the user's words in full because Claude Code's own transcript can disappear.
 - The command prompt says little on purpose. In a blind exam on ten real sessions (January 2027) a page of rules and almost no rules both lost to a few sentences naming only what Claude drops: verdicts, refusals and their reach, limits. A second exam added one line for what was found out (causes, numbers, first beliefs proved wrong): 97 against 91 over 78 questions on three sessions, at the same length. Change it only against such an exam.

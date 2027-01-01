@@ -38,6 +38,9 @@ const page = (parts: string[]) => `${parts.filter(Boolean).join('\n\n')}\n`.repl
 const WITH_SUMMARY = { chars: 500, reply: 0 };
 const WITHOUT = { chars: 1200, reply: 4000 };
 const HANDOFF_BYTES = 16_000;
+/** With no summary, code gathers what would have been in one: where things stood, and what was said about it. */
+const NO_NOTE_BYTES = 18_500;
+const GATHERED = { recaps: 3000, recap: 350, compacted: 4500, replies: 5000, reply: 1300 };
 
 /** However long the summary, the last few messages load too. */
 const LEAST_MESSAGES = 5;
@@ -53,9 +56,11 @@ export function renderHandoff(i: HandoffInput): string {
   const show = note ? WITH_SUMMARY : WITHOUT;
   const last = lastExchange(ex, redact, show.reply);
   if (last) parts.push(section('Last exchange', last));
-  const said = messageLines(i.rebuilt ? { ...ex, turns: ex.turns.map((t) => (t.kind === 'said' && t.images ? { ...t, images: undefined, imagesUnsaved: t.images.length } : t)) } : ex, redact, false);
+  const said = messageLines(withoutFiles(i), redact, false);
+  const size = (of: string[]) => of.reduce((n, p) => n + Buffer.byteLength(p) + 2, 0);
+  if (!note) parts.push(...gathered(ex, redact, NO_NOTE_BYTES - size(parts) - size(said.map((m) => clipText(m, show.chars, (t) => t))) - 300));
   const shown: string[] = [];
-  let room = HANDOFF_BYTES - parts.reduce((n, p) => n + Buffer.byteLength(p), 0);
+  let room = (note ? HANDOFF_BYTES : NO_NOTE_BYTES) - parts.reduce((n, p) => n + Buffer.byteLength(p), 0);
   for (const m of said) {
     const cut = clipText(m, show.chars, (t) => t);
     room -= Buffer.byteLength(cut) + 2;
@@ -67,12 +72,44 @@ export function renderHandoff(i: HandoffInput): string {
   return page(parts);
 }
 
+/** A rebuilt handoff saves no images, so its messages point at none. */
+const withoutFiles = ({ ex, rebuilt }: HandoffInput): Extraction => (rebuilt ? { ...ex, turns: ex.turns.map((t) => (t.kind === 'said' && t.images ? { ...t, images: undefined, imagesUnsaved: t.images.length } : t)) } : ex);
+
+/** What stands in for a summary nobody wrote, newest first: the app's recap of each turn, the last /compact
+ * summary, and the agent's fuller replies, which also get the room a short list of messages leaves. */
+function gathered(ex: Extraction, redact: (t: string) => string, free: number): string[] {
+  const upTo = (items: string[], bytes: number): string[] => {
+    const out: string[] = [];
+    for (const t of items) { bytes -= Buffer.byteLength(t) + 2; if (bytes < 0) break; out.push(t); }
+    return out;
+  };
+  const flat = (t: string) => t.replace(/\s+/g, ' ').trim();
+  const recaps = upTo([...new Set([...ex.recaps].reverse().map((r) => `- ${clipText(flat(r.text), GATHERED.recap, redact)}`))], GATHERED.recaps);
+  const compacted = ex.compacted ? compactParts(ex.compacted, redact) : '';
+  // The last one is in the last exchange. Shorter ones are remarks between steps.
+  const replies = upTo(ex.replies.slice(0, -1).filter((r) => r.text.length > 600).reverse().map((r) => `- ${indent(clipText(r.text, GATHERED.reply, redact))}`),
+    Math.max(compacted ? GATHERED.replies / 2 : GATHERED.replies, free - Buffer.byteLength(recaps.join('\n') + compacted)));
+  return [recaps.length ? section('Where things stood as each turn ended, newest first', recaps.join('\n')) : '',
+    compacted ? section("From Claude Code's own /compact summary, written earlier in the session", compacted) : '',
+    replies.length ? section('What the agent told the user before that, newest first', replies.join('\n\n')) : ''].filter(Boolean);
+}
+
+/** A /compact summary lists files and every message too. What was asked, what went wrong and what was left
+ * are the parts nothing else here holds. */
+function compactParts(text: string, redact: (t: string) => string): string {
+  const body = text.replace(/^[\s\S]*?\bSummary:\s*/, '').replace(/\n+If you need specific details from before compaction[\s\S]*$/, '');
+  const parts = body.split(/\n(?=(?:#+ )?\d+\. [A-Z])/);
+  const wanted = parts.filter((p) => /^(?:#+ )?\d+\. (?:Primary|Errors|Pending)/.test(p.trim()));
+  const from = wanted.length > 1 ? wanted : [body];
+  return from.map((p) => nest(clipText(p.trim(), Math.floor(GATHERED.compacted / from.length), redact))).join('\n\n');
+}
+
 /** The whole record, for looking things up. */
 export function renderRecord(i: HandoffInput): string {
   const { ex, redact } = i;
   return page([topLines(i), i.repo ? section('Repo when saved', repoPart(i, i.repo, i.repo.commits.length)) : '',
     section('Subagents and background tasks', helperLines(ex, redact) || 'None.'),
-    section("The user's messages, newest first", messageLines(ex, redact, true).join('\n\n') || 'None.'),
+    section("The user's messages, newest first", messageLines(withoutFiles(i), redact, true).join('\n\n') || 'None.'),
     section('What the agent told the user, newest first', agentLines(ex, redact) || 'None.')]);
 }
 

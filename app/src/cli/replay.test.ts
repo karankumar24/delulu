@@ -92,6 +92,51 @@ describe('heads-ups and recover', () => {
     saved(); log('cccccccc-1', [later(user('a test question', { origin: undefined, turnOrigin: 'sdk' }))]);
     expect(load('')).not.toContain('never saved');
   });
+  const talk = (text: string) => ({ type: 'assistant', uuid: `a${++n}`, timestamp: ago(59), message: { role: 'assistant', content: [{ type: 'text', text }] } });
+  const unsaved = () => log('eeeeeeee-1', [
+    user('build the shop'), talk(`The pump bug came from the wrong clock. ${'More on it. '.repeat(80)}`),
+    call('w1', 'mcp__ccd_turn__wrap_up', { recap: 'The shop is built. It is not live.' }), result('w1', 'ok', 'ok'),
+    { type: 'user', uuid: `c${++n}`, timestamp: ago(58), isCompactSummary: true, message: { role: 'user', content: 'This session is being continued from a previous conversation that ran out of context.\n\nSummary:\n## 1. Primary Request and Intent\nA shop with a pump.\n\n## 3. Files and Code Sections\nFILELIST\n\n## 7. Pending Tasks\n- ask about the sign' } },
+    user('now the sign'), talk(`I think the sign should be red. ${'And so on. '.repeat(80)}`),
+    call('w2', 'mcp__ccd_turn__wrap_up', { recap: 'The sign is drawn. He has not seen it.' }), result('w2', 'ok', 'ok'), user('ok go'), talk('Writing it now:')]);
+  it('gathers what a summary would have held when nobody wrote one', () => {
+    unsaved();
+    const out = load('', repo, ['--recover', 'eeeeeeee-1']);
+    expect(out).toContain('Writing it now:');
+    expect(out).toMatch(/newest first\n- The sign is drawn\. He has not seen it\.\n- The shop is built\. It is not live\./);
+    expect(out.indexOf('the sign should be red')).toBeLessThan(out.indexOf('The pump bug came from the wrong clock'));
+    expect(out).toContain('A shop with a pump.');
+    expect(out).toContain('- ask about the sign');
+    expect(out).not.toContain('FILELIST');
+    expect(out).toContain('- ok go');
+  });
+  it('a summary the agent wrote still stands alone', () => {
+    unsaved(); save('eeeeeeee-1', ['shop sign', '--now']);
+    const out = load('');
+    expect(out).toContain('the summary');
+    expect(out).not.toContain('Where things stood');
+    expect(out).not.toContain('A shop with a pump');
+  });
+  it('gives the room a few short messages leave to more of the replies', () => {
+    log('eeeeeeee-3', Array.from({ length: 12 }, (_, k) => [user(`ask ${k}`), talk(`answer ${k} ${'word '.repeat(240)}`)]).flat());
+    const out = load('', repo, ['--recover', 'eeeeeeee-3']);
+    expect(out.match(/- answer \d+ /g)!.length).toBeGreaterThan(8);
+    expect(out).toContain('- ask 0');
+    expect(Buffer.byteLength(out)).toBeLessThanOrEqual(22_000);
+  });
+  it('searches a session nobody saved, with the command it prints', () => {
+    unsaved();
+    const id = load('', repo, ['--recover', 'eeeeeeee-1']).match(/--find --session (\S+) "words"/)![1];
+    expect(load('', repo, ['--find', '--session', id, 'wrong', 'clock'])).toMatch(/^\[unsaved session\] - The pump bug came from the wrong clock/);
+    expect(load('', repo, ['--find', '--session', 'nope', 'clock'])).toContain('no session of this project');
+    expect(existsSync(join(box, 'store')) ? readdirSync(join(box, 'store')) : []).toEqual([]);
+  });
+  it('a rebuilt handoff stays under the ceiling however much was said', () => {
+    log('eeeeeeee-2', Array.from({ length: 60 }, (_, k) => [user(`ask ${k} ${'é '.repeat(900)}`), talk(`answer ${k} ${'é '.repeat(3000)}`), call(`w${k}`, 'mcp__ccd_turn__wrap_up', { recap: `recap ${k} ${'é '.repeat(300)}` }), result(`w${k}`, 'ok', 'ok')]).flat());
+    const out = load('', repo, ['--recover', 'eeeeeeee-2']);
+    expect(Buffer.byteLength(out)).toBeLessThanOrEqual(22_000);
+    expect(out).toContain('- ask 59'); expect(out).toContain('recap 59'); expect(out).toContain('answer 58');
+  });
   it('does not point at image files that recover never wrote', () => {
     const f = log('dddddddd-1', [user('', { message: { role: 'user', content: [{ type: 'text', text: 'see' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }] } })]);
     const out = load('', repo, ['--recover', f]);

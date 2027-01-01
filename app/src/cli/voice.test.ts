@@ -103,7 +103,7 @@ describe('the handoff speaks to a person', () => {
   const out = renderHandoff({ project: 'p', savedAt: new Date(2026, 0, 1), root: '/p', transcript: 't.jsonl',
     redact: (t) => t, repo: { folder: '/p', branch: 'main', commit: 'abc1234', uncommitted: 0, commits: [] },
     ex: { turns: [{ kind: 'said', line: 1, text: 'hi', how: 'typed' }], notices: [], unplaced: [], unreadable: [], replies: [{ line: 2, text: 'ok' }],
-      helpers: [{ kind: 'agent', line: 3, what: 'x', ended: 'running' }], saves: [], scheduled: [], prs: [] } });
+      helpers: [{ kind: 'agent', line: 3, what: 'x', ended: 'running' }], saves: [], scheduled: [], recaps: [], prs: [] } });
   const headings = out.split('\n').filter((l) => l.startsWith('## ')).map((l) => l.slice(3));
 
   it('writes every part it has', () => {

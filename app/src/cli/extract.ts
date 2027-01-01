@@ -93,6 +93,10 @@ export interface Extraction {
   helpers: Helper[];
   /** Everything the agent wrote to the user, whole, with its line. */
   replies: { line: number; text: string }[];
+  /** The app's own short recap of where things stood, written as most turns end. */
+  recaps: { line: number; text: string }[];
+  /** What Claude Code's own /compact last wrote, when the session was compacted. */
+  compacted?: string;
   /** The time of this session's first own record, so work committed during it can be found. */
   startedAt?: string;
   /** Set when the session did not end normally: a usage limit, an app error, a blocked request, or mid-action. */
@@ -205,12 +209,14 @@ export function extractSession(log: string, opts: { siblings?: string[] } = {}):
   const placed = new Set<number>();
   const placedText = new Set<string>();
   const replies: Extraction['replies'] = [];
+  const recaps: Extraction['recaps'] = [];
   const calls = new Map<string, { name: string; input: Rec; line: number; background: boolean }>();
   let before = '';
 
   for (const ev of parsed.events) {
     if (inCopy(ev.line)) continue;
     if (ev.kind === 'text') { if (ev.text?.trim()) { before = ev.text.trim(); replies.push({ line: ev.line, text: before }); } continue; }
+    if (ev.kind === 'tool' && /(?:^|__)wrap_up$/.test(ev.toolName ?? '') && str(ev.toolInput?.recap).trim()) recaps.push({ line: ev.line, text: str(ev.toolInput?.recap).trim() });
     if (ev.kind === 'tool' && ev.toolUseId && ev.toolName !== 'AskUserQuestion')
       calls.set(ev.toolUseId, { name: ev.toolName ?? '', input: ev.toolInput ?? {}, line: ev.line, background: ev.toolInput?.run_in_background === true });
     if (ev.kind === 'tool-result' && ev.ok === false && ev.toolUseId) {
@@ -281,9 +287,10 @@ export function extractSession(log: string, opts: { siblings?: string[] } = {}):
       && textOf(obj(f.rec.message)?.content).trim()).reduce((m, f) => Math.max(m, f.line), 0);
     if (saves.some((l) => l > spoke)) ended = undefined;
   }
+  const compacted = flow.filter((f) => !inCopy(f.line) && f.rec.isCompactSummary === true).map((f) => textOf(obj(f.rec.message)?.content)).at(-1);
   const all = [...turns, ...relayed.filter((t) => !inCopy(t.line))].sort((a, b) => a.line - b.line);
   return { turns: all, notices, ...(copied ? { copied } : {}), unplaced, unreadable: parsed.unreadable, helpers,
-    replies: replies.filter((r) => !appLines.has(r.line)), ...(startedAt ? { startedAt } : {}), ...(ended ? { ended } : {}), saves,
+    replies: replies.filter((r) => !appLines.has(r.line)), recaps, ...(compacted ? { compacted } : {}), ...(startedAt ? { startedAt } : {}), ...(ended ? { ended } : {}), saves,
     scheduled: scheduledOf(calls, results).filter((s) => !inCopy(s.line)), prs: [...prs.values()].filter((p) => !inCopy(prLines.get(p.number)!)) };
 }
 
