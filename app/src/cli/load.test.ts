@@ -121,6 +121,42 @@ describe('load: what the words after resume mean', () => {
     else expect(out).not.toContain('the user added:');
   });
 
+  it.each(['ladder fxi', 'lader fix', 'fix ladder'])('a mistyped name loads the one it is close to, and says so: %s', (words) => {
+    const w = world();
+    sep(w);
+    const out = run(w, words);
+    expect(out).toContain('LADDER');
+    expect(out).toContain(`No handoff is called "${words}", so this is the closest name.`);
+    expect(out).not.toContain('the user added:');
+  });
+
+  it('a mistyped name also finds one saved for another folder, and asks when two are as close', () => {
+    const w = world();
+    put(w, 5, { name: 'game night', body: 'HERE' });
+    put(w, 9, { name: 'site polish work', body: 'ELSEWHERE', root: temp('delulu-other-') });
+    expect(run(w, 'site polsh')).toContain('ELSEWHERE');
+    put(w, 7, { name: 'game light', body: 'OTHER' });
+    const out = run(w, 'game might');
+    expect(out).toContain('Ask the user which');
+    expect(out).toMatch(/- game night · [\s\S]*- game light · /);
+    expect(out).not.toContain('HERE');
+  });
+
+  it('a name saved twice and mistyped loads its latest', () => {
+    const w = world();
+    put(w, 5, { name: 'game night', body: 'LATEST' });
+    put(w, 9, { name: 'game night', body: 'EARLIER' });
+    expect(run(w, 'game nigt')).toContain('LATEST');
+  });
+
+  it('words that few that are no name are still passed on, with a note that no handoff has that name', () => {
+    const w = world();
+    put(w, 5, { name: 'game night', body: 'NEWEST' });
+    const out = run(w, 'fix the footer');
+    expect(out).toContain('the user added: fix the footer\nNo handoff has that name, so this is the newest.');
+    expect(run(w, 'carry on with the footer please')).not.toContain('No handoff has that name');
+  });
+
   it('reach the script exactly as typed: the shell neither runs nor changes them', () => {
     const w = world();
     put(w, 5);
@@ -206,7 +242,31 @@ describe('load: looking things up', () => {
     const out = run(w, '', '--find', 'too', 'confetti');
     expect(out).toMatch(/\[poster work, [A-Z][a-z]{2} \d{1,2}(?: \d{4})?\] - no confetti, it is too much/);
     expect(out).not.toContain('bike');
-    expect(run(w, '', '--find', 'zebra')).toContain('nothing saved for this project holds all of: zebra');
+    expect(run(w, '', '--find', 'zebra')).toContain('nothing saved for this project holds any of: zebra');
+  });
+
+  it('gives the closest when nothing holds every word, the rarest words counting most', () => {
+    const w = world();
+    put(w, 5, { name: 'exam night', record: '# p\n\n- the new one scored 100 and 95 in the deciding round\n\n- the plan for the day\n\n- the day after\n' });
+    const out = run(w, '', '--find', 'the', 'deciding', 'round', 'scored', '/100', 'points');
+    expect(out).toMatch(/^Nothing saved holds all of: the deciding round scored \/100 points\. The closest, best first:\n\n\[exam night, .*\] - the new one scored 100/);
+    expect(out).not.toContain('the plan for the day');
+    expect(run(w, '', '--find', 'scored', 'deciding')).toMatch(/^\[exam night/);
+  });
+
+  it('shows the part of a long message that holds the words, and what was said before the list of helpers', () => {
+    const w = world();
+    put(w, 5, { record: `# p\n\n- Subagent "Final exam room": finished\n\n- exam plans ${'filler '.repeat(200)}the exam score was 95 ${'filler '.repeat(200)}\n` });
+    expect(run(w, '', '--find', 'exam', 'score')).toContain('the exam score was 95');
+    const loose = run(w, '', '--find', 'final', 'exam', 'score');
+    expect(loose).toContain('the exam score was 95');
+    expect(loose.indexOf('was 95')).toBeLessThan(loose.indexOf('Subagent'));
+  });
+
+  it('keeps a loose search small too', () => {
+    const w = world();
+    put(w, 5, { record: Array.from({ length: 300 }, (_, k) => `- ask ${k} about the lamp ${'word '.repeat(200)}`).join('\n\n') });
+    expect(run(w, '', '--find', 'lamp', 'zebra', ...'absent '.repeat(500).split(' ')).length).toBeLessThanOrEqual(4_000);
   });
 });
 
