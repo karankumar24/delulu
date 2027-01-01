@@ -245,6 +245,15 @@ describe('load: looking things up', () => {
     expect(run(w, '', '--find', 'zebra')).toContain('nothing saved for this project holds any of: zebra');
   });
 
+  it('searches what an updated handoff said before, and marks it as older', () => {
+    const w = world();
+    const dir = put(w, 5, { name: 'shop sign', body: 'The sign is red.' });
+    mkdirSync(join(dir, 'earlier'));
+    writeFileSync(join(dir, 'earlier', '2026-01-01T00-00-00.md'), '# old\n\n- the lantern was dropped\n');
+    expect(run(w, '', '--find', 'lantern')).toMatch(/^\[shop sign, [^\]]*, an earlier version\] - the lantern was dropped/);
+    expect(run(w)).not.toContain('lantern');
+  });
+
   it('gives the closest when nothing holds every word, the rarest words counting most', () => {
     const w = world();
     put(w, 5, { name: 'exam night', record: '# p\n\n- the new one scored 100 and 95 in the deciding round\n\n- the plan for the day\n\n- the day after\n' });

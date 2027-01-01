@@ -52,8 +52,11 @@ function main(): void {
     const log = transcriptOf(session, root);
     return log ? find(said, [{ label: 'unsaved session', text: renderRecord({ ...sessionInput(log, root, here, saves), savedAt: new Date(lastActive(log)), rebuilt: true }) }]) : say(NO_TRANSCRIPT);
   }
-  if (mode === 'find') return find(said, (everywhere ? allSaves() : saves).flatMap((h) => ['handoff.md', 'messages.md'].map((f) => join(h.dir, f)).filter(existsSync)
-    .map((f) => ({ label: h.name ? `${h.name}, ${savedWhen(h.created, now).day}` : label(h, now), text: readFileSync(f, 'utf8') }))));
+  if (mode === 'find') return find(said, (everywhere ? allSaves() : saves).flatMap((h) => {
+    const from = h.name ? `${h.name}, ${savedWhen(h.created, now).day}` : label(h, now);
+    return [...['handoff.md', 'messages.md'].map((f) => ({ label: from, file: join(h.dir, f) })), ...earlierIn(h.dir).map((file) => ({ label: `${from}, an earlier version`, file }))]
+      .filter((s) => existsSync(s.file)).map((s) => ({ label: s.label, text: readFileSync(s.file, 'utf8') }));
+  }));
   if (mode === 'recover') return recover(said, root, here, saves);
 
   // A whole name wins wherever it was saved; a date, or a name with more words after it, only here.
@@ -95,6 +98,11 @@ function main(): void {
     `- Before asking the user to repeat something, look it up: ${script()} --find${saves.includes(chosen) ? '' : ' --everywhere'} "words" searches everything they and the agent said in saved sessions.`,
     '', '--- The saved record, all of it from the last session: ---', '');
   say(out.join('\n') + fitted(text, Buffer.byteLength(out.join('\n'))));
+}
+
+/** What an updated handoff said before, newest first. */
+function earlierIn(dir: string): string[] {
+  try { return readdirSync(join(dir, 'earlier')).filter((f) => f.endsWith('.md')).sort().reverse().map((f) => join(dir, 'earlier', f)); } catch { return []; }
 }
 
 /** The save the user's words name, and what they said besides. Anything else is an instruction. */

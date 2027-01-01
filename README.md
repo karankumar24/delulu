@@ -44,6 +44,8 @@ Sessions end. The context fills up, you hit a limit, or it's late. The next one 
 
 **`/delulu:resume`** in the next session. It loads the latest save, tells you what changed since, and carries on. Add a name to load that one, from any folder: `/delulu:resume rate limiter`.
 
+Kept talking after a handoff? Run `/delulu:handoff` again and it updates the one you made, under the same name.
+
 Forgot to save? The next resume notices, and can rebuild a handoff from the session you left.
 
 Nothing runs in the background, and nothing is added to your project.
@@ -72,7 +74,7 @@ If the commands don't show up, run `/reload-plugins`.
 
 ## Your data
 
-Everything stays on your machine, in `~/.delulu`, which only your account can read. Saves are never deleted or replaced; delete any you don't want. Common key and password formats are redacted (images are not), but your messages are copied as you wrote them, so read a handoff before you share it. [SECURITY.md](SECURITY.md) has the details.
+Everything stays on your machine, in `~/.delulu`, which only your account can read. Saves are never deleted, and updating one keeps the version before it; delete any you don't want. Common key and password formats are redacted (images are not), but your messages are copied as you wrote them, so read a handoff before you share it. [SECURITY.md](SECURITY.md) has the details.
 
 ## Contributing
 

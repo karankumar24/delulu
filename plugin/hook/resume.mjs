@@ -1317,10 +1317,12 @@ var HANDOFF_BYTES = 16e3;
 var NO_NOTE_BYTES = 18500;
 var GATHERED = { recaps: 3e3, recap: 350, compacted: 4500, replies: 5e3, reply: 1300 };
 var LEAST_MESSAGES = 5;
+var SUMMARY = "Last agent's summary (not checked, so confirm anything it calls done, committed or pushed with git)";
+var NO_SUMMARY = "No summary was written when this was saved.";
 function renderHandoff(i) {
   const { ex, redact } = i;
   const note = i.note?.trim();
-  const parts = [topLines(i), section("Last agent's summary (not checked, so confirm anything it calls done, committed or pushed with git)", note ? nest(redact(note)) : "No summary was written when this was saved.")];
+  const parts = [topLines(i), section(SUMMARY, note ? nest(redact(note)) : NO_SUMMARY)];
   const running = [...unfinished(ex, redact), ...ex.scheduled.map((s) => `- Scheduled: ${redact(s.what)}`)];
   if (running.length) parts.push(section("Still running when saved", running.join("\n")));
   if (i.repo) parts.push(section(i.rebuilt ? "Repo now" : "Repo when saved", repoPart(i, i.repo, 0)));
@@ -1599,7 +1601,10 @@ function main() {
     const log = transcriptOf(session, root);
     return log ? find(said, [{ label: "unsaved session", text: renderRecord({ ...sessionInput(log, root, here, saves), savedAt: new Date(lastActive(log)), rebuilt: true }) }]) : say(NO_TRANSCRIPT);
   }
-  if (mode === "find") return find(said, (everywhere ? allSaves() : saves).flatMap((h) => ["handoff.md", "messages.md"].map((f) => join7(h.dir, f)).filter(existsSync4).map((f) => ({ label: h.name ? `${h.name}, ${savedWhen(h.created, now).day}` : label(h, now), text: readFileSync5(f, "utf8") }))));
+  if (mode === "find") return find(said, (everywhere ? allSaves() : saves).flatMap((h) => {
+    const from = h.name ? `${h.name}, ${savedWhen(h.created, now).day}` : label(h, now);
+    return [...["handoff.md", "messages.md"].map((f) => ({ label: from, file: join7(h.dir, f) })), ...earlierIn(h.dir).map((file) => ({ label: `${from}, an earlier version`, file }))].filter((s) => existsSync4(s.file)).map((s) => ({ label: s.label, text: readFileSync5(s.file, "utf8") }));
+  }));
   if (mode === "recover") return recover(said, root, here, saves);
   const q = nameWords(said);
   const away = q && !saves.some((h) => h.name === q) ? allSaves().filter((h) => h.name === q) : [];
@@ -1645,6 +1650,13 @@ function main() {
     ""
   );
   say(out.join("\n") + fitted(text, Buffer.byteLength(out.join("\n"))));
+}
+function earlierIn(dir) {
+  try {
+    return readdirSync4(join7(dir, "earlier")).filter((f) => f.endsWith(".md")).sort().reverse().map((f) => join7(dir, "earlier", f));
+  } catch {
+    return [];
+  }
 }
 function match(said, saves, now) {
   const q = nameWords(said);

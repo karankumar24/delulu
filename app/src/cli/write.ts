@@ -45,11 +45,25 @@ const GATHERED = { recaps: 3000, recap: 350, compacted: 4500, replies: 5000, rep
 /** However long the summary, the last few messages load too. */
 const LEAST_MESSAGES = 5;
 
+const SUMMARY = "Last agent's summary (not checked, so confirm anything it calls done, committed or pushed with git)";
+const NO_SUMMARY = 'No summary was written when this was saved.';
+
+/** The summary in a saved handoff, or nothing when none was written. */
+export function noteIn(handoff: string): string {
+  const at = handoff.indexOf(`## ${SUMMARY}\n`);
+  if (at < 0) return '';
+  const rest = handoff.slice(at + SUMMARY.length + 4);
+  // The sections that can follow it, by name: code in a summary can hold a line that looks like a heading.
+  const end = rest.search(/\n\n## (?:Still running when saved|Repo when saved|Last exchange|The user's last messages, newest first)\n/);
+  const note = (end < 0 ? rest : rest.slice(0, end)).trim();
+  return note.startsWith(NO_SUMMARY) ? '' : note;
+}
+
 /** What the next session loads. */
 export function renderHandoff(i: HandoffInput): string {
   const { ex, redact } = i;
   const note = i.note?.trim();
-  const parts = [topLines(i), section("Last agent's summary (not checked, so confirm anything it calls done, committed or pushed with git)", note ? nest(redact(note)) : 'No summary was written when this was saved.')];
+  const parts = [topLines(i), section(SUMMARY, note ? nest(redact(note)) : NO_SUMMARY)];
   const running = [...unfinished(ex, redact), ...ex.scheduled.map((s) => `- Scheduled: ${redact(s.what)}`)];
   if (running.length) parts.push(section('Still running when saved', running.join('\n')));
   if (i.repo) parts.push(section(i.rebuilt ? 'Repo now' : 'Repo when saved', repoPart(i, i.repo, 0)));

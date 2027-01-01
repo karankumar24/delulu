@@ -1,5 +1,5 @@
 // src/cli/save.ts
-import { chmodSync, existsSync as existsSync4, mkdirSync, mkdtempSync, readFileSync as readFileSync5, realpathSync as realpathSync3, renameSync, rmdirSync, rmSync, statSync as statSync3, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync as existsSync4, mkdirSync, mkdtempSync, readdirSync as readdirSync5, readFileSync as readFileSync5, realpathSync as realpathSync3, renameSync, rmdirSync, rmSync, statSync as statSync3, writeFileSync } from "node:fs";
 import { basename as basename6, dirname as dirname4, join as join7 } from "node:path";
 
 // src/transcript/repo-key.ts
@@ -123,6 +123,7 @@ var STAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})(?:-\d+)?$/;
 var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 var DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 var clock = (d) => `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")} ${d.getHours() < 12 ? "AM" : "PM"}`;
+var clockNow = (d) => `${DAYS[d.getDay()]} ${MONTHS[d.getMonth()]} ${d.getDate()} at ${clock(d)}`;
 var fullDay = (d) => `${DAYS[d.getDay()]} ${MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
 function stampWhen(stamp2, now) {
   const m = STAMP.exec(stamp2);
@@ -1348,10 +1349,21 @@ var HANDOFF_BYTES = 16e3;
 var NO_NOTE_BYTES = 18500;
 var GATHERED = { recaps: 3e3, recap: 350, compacted: 4500, replies: 5e3, reply: 1300 };
 var LEAST_MESSAGES = 5;
+var SUMMARY = "Last agent's summary (not checked, so confirm anything it calls done, committed or pushed with git)";
+var NO_SUMMARY = "No summary was written when this was saved.";
+function noteIn(handoff) {
+  const at = handoff.indexOf(`## ${SUMMARY}
+`);
+  if (at < 0) return "";
+  const rest = handoff.slice(at + SUMMARY.length + 4);
+  const end = rest.search(/\n\n## (?:Still running when saved|Repo when saved|Last exchange|The user's last messages, newest first)\n/);
+  const note = (end < 0 ? rest : rest.slice(0, end)).trim();
+  return note.startsWith(NO_SUMMARY) ? "" : note;
+}
 function renderHandoff(i) {
   const { ex, redact } = i;
   const note = i.note?.trim();
-  const parts = [topLines(i), section("Last agent's summary (not checked, so confirm anything it calls done, committed or pushed with git)", note ? nest(redact(note)) : "No summary was written when this was saved.")];
+  const parts = [topLines(i), section(SUMMARY, note ? nest(redact(note)) : NO_SUMMARY)];
   const running = [...unfinished(ex, redact), ...ex.scheduled.map((s) => `- Scheduled: ${redact(s.what)}`)];
   if (running.length) parts.push(section("Still running when saved", running.join("\n")));
   if (i.repo) parts.push(section(i.rebuilt ? "Repo now" : "Repo when saved", repoPart(i, i.repo, 0)));
@@ -1588,6 +1600,7 @@ var stamp = (d) => {
   const p = (n) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`;
 };
+var isThin = (note, old) => Buffer.byteLength(old) > 1e3 && Buffer.byteLength(note) < Buffer.byteLength(old) / 2;
 var some = (rows) => rows.length <= ROWS ? rows : [...rows.slice(0, ROWS), `(and ${rows.length - ROWS} more)`];
 function fail(message) {
   process.stdout.write(`delulu handoff: ${message}
@@ -1649,27 +1662,57 @@ function main() {
     } catch {
     }
   }
+  const mine = () => projectSaves(root).find((s) => s.session === basename6(log, ".jsonl") && s.dir.startsWith(base));
+  const before = mine();
+  const old = before ? noteIn(readFileSync5(before.file, "utf8")) : "";
+  const kept = !!old && !note;
+  if (kept) note = `Written ${clockNow(new Date(before.created))}. What came after is only in the messages below.
+
+${old.replace(/^Written [^\n]*\. What came after is only in the messages below\.\n+/, "")}`;
+  else if (old && argv.includes("--add")) {
+    note = `### Added ${clockNow(/* @__PURE__ */ new Date())}, after the summary below. Where they differ, this is right
+${note}
+
+### The summary before that
+${old}`;
+    const both = Buffer.byteLength(note);
+    if (both > NOTE_BYTES) return fail(`not saved yet: with this added the summary is ${both.toLocaleString("en")} bytes, and the next session loads all of it. Send the whole summary again, old and new in one, in 12,000.`);
+  } else if (isThin(note, old) && !argv.includes("--replace")) {
+    openStore(base);
+    writeFileSync(held, note, { mode: 384 });
+    return fail([
+      `not saved yet: this session already has a handoff${before.name ? `, ${before.name}` : ""}, and this summary is much shorter than the one in it, which it would replace.`,
+      "Send the whole summary again, old and new in one. Or send the same command with no summary and --add after the name to put this one on top of the old, or --replace if the short one is all that is needed."
+    ].join("\n"));
+  }
   const cleaned = handoffName(redact(given));
   openStore(base);
   const draft = mkdtempSync(join7(base, ".saving-"));
   const missed = writeImages(draft, ex);
-  const { name, folder, now } = oneAtATime(base, () => {
+  const { name, folder, now, updated } = oneAtATime(base, () => {
     const saves2 = projectSaves(root);
+    const last = mine();
     const at = new Date(Math.max((/* @__PURE__ */ new Date()).getTime(), (saves2.find((s) => s.dir.startsWith(base))?.created ?? 0) + 1));
     const taken = new Set(saves2.filter((s) => s.session !== basename6(log, ".jsonl")).map((s) => s.name));
-    let unique = cleaned;
-    for (let n = 2; cleaned && taken.has(nameWords(unique)); n++) unique = `${cleaned} ${n}`;
+    let unique = last?.name ?? cleaned;
+    for (let n = 2; !last?.name && cleaned && taken.has(nameWords(unique)); n++) unique = `${cleaned} ${n}`;
     const input = { ...session, savedAt: at, ...unique ? { name: unique } : {}, ...note ? { note } : {} };
     writeFileSync(join7(draft, "handoff.md"), renderHandoff(input), { mode: 384 });
     writeFileSync(join7(draft, "messages.md"), renderRecord(input), { mode: 384 });
+    if (last) {
+      update(last.dir, draft, last.created);
+      return { name: unique, folder: last.folder, now: at, updated: true };
+    }
     let to = stamp(at);
     for (let n = 2; existsSync4(join7(base, to)); n++) to = `${stamp(at)}-${n}`;
     renameSync(draft, join7(base, to));
-    return { name: unique, folder: to, now: at };
+    return { name: unique, folder: to, now: at, updated: false };
   });
   rmSync(held, { force: true });
   const lines = [`delulu saved this session: ${name || handoffLabel(folder, now)}`];
+  if (updated) lines.push("This updated the handoff this session already had. The version before is kept inside it.");
   if (name) lines.push(`Load it from any folder with: /delulu:resume ${name}`);
+  if (kept) lines.push("No new summary was sent, so it keeps the one it had, with the newest messages and git.");
   if (!note) lines.push("No summary was written, so the next session gets the user's messages without one. Send the summary on standard input to add it.");
   if (running.length) lines.push("Still running, and not in this save when it finishes:", ...some(running));
   if (ex.scheduled.length) lines.push("Still scheduled:", ...some(ex.scheduled.map((s) => `- ${clipText(s.what, 160, redact)}`)));
@@ -1677,6 +1720,19 @@ function main() {
   if (missed) lines.push(`${missed} image(s) could not be saved.`);
   process.stdout.write(`${lines.join("\n")}
 `);
+}
+function update(dir, draft, savedAt) {
+  const earlier = join7(dir, "earlier");
+  mkdirSync(earlier, { recursive: true, mode: 448 });
+  let to = stamp(new Date(savedAt));
+  for (let n = 2; existsSync4(join7(earlier, `${to}.md`)); n++) to = `${stamp(new Date(savedAt))}-${n}`;
+  copyFileSync(join7(dir, "handoff.md"), join7(earlier, `${to}.md`));
+  if (existsSync4(join7(draft, "images"))) {
+    mkdirSync(join7(dir, "images"), { recursive: true, mode: 448 });
+    for (const f of readdirSync5(join7(draft, "images"))) renameSync(join7(draft, "images", f), join7(dir, "images", f));
+  }
+  for (const f of ["messages.md", "handoff.md"]) renameSync(join7(draft, f), join7(dir, f));
+  rmSync(draft, { recursive: true, force: true });
 }
 function openStore(base) {
   mkdirSync(base, { recursive: true, mode: 448 });
