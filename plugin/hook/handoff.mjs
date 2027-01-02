@@ -1711,7 +1711,7 @@ ${old}`;
   rmSync(held, { force: true });
   const lines = [`delulu saved this session: ${name || handoffLabel(folder, now)}`];
   if (updated) lines.push("This updated the handoff this session already had. The version before is kept inside it.");
-  if (name) lines.push(`Load it from any folder with: /delulu:resume ${name}`);
+  lines.push(name ? `To carry on: /clear here, or a new session in any folder, then /delulu:resume ${name}` : "To carry on: /clear here, or a new session in this folder, then /delulu:resume");
   if (kept) lines.push("No new summary was sent, so it keeps the one it had, with the newest messages and git.");
   if (!note) lines.push("No summary was written, so the next session gets the user's messages without one. Send the summary on standard input to add it.");
   if (running.length) lines.push("Still running, and not in this save when it finishes:", ...some(running));

@@ -46,7 +46,7 @@ describe('save', () => {
     const { repo, log } = setup([user('fix the footer'), reply('Fixed.')]);
     const r = run(repo, log, 'footer fix', 'Footer fixed. Next: ship.\n');
     expect(r.status).toBe(0);
-    expect(r.stdout).toBe('delulu saved this session: footer fix\nLoad it from any folder with: /delulu:resume footer fix\n');
+    expect(r.stdout).toBe('delulu saved this session: footer fix\nTo carry on: /clear here, or a new session in any folder, then /delulu:resume footer fix\n');
     expect(newest(repo)).toMatch(/^# footer fix · delulu-save-\S+ handoff · saved /);
     expect(newest(repo)).toContain("## Last agent's summary (not checked, so confirm anything it calls done, committed or pushed with git)\nFooter fixed. Next: ship.");
     expect(newest(repo, 'messages.md')).toContain('- fix the footer');
@@ -66,7 +66,7 @@ describe('save', () => {
     const first = saves(repo)[0];
     write(log, [user('fix the footer'), user('and make it blue')]);
     const r = run(repo, log, 'blue footer', 'Postgres stays. The footer is blue now.');
-    expect(r.stdout).toBe('delulu saved this session: footer fix\nThis updated the handoff this session already had. The version before is kept inside it.\nLoad it from any folder with: /delulu:resume footer fix\n');
+    expect(r.stdout).toBe('delulu saved this session: footer fix\nThis updated the handoff this session already had. The version before is kept inside it.\nTo carry on: /clear here, or a new session in any folder, then /delulu:resume footer fix\n');
     expect(saves(repo)).toHaveLength(1);
     expect(saves(repo)[0].dir).toBe(first.dir);
     expect(saves(repo)[0].created).toBeGreaterThan(first.created);
