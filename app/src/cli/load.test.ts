@@ -263,6 +263,28 @@ describe('load: looking things up', () => {
     expect(run(w, '', '--find', 'scored', 'deciding')).toMatch(/^\[exam night/);
   });
 
+  it('never says nothing is saved when each word is in a different entry', () => {
+    const w = world();
+    put(w, 5, { name: 'tidy up', record: '# p\n\n- the old branches went\n\n- permission was asked first\n\n- lamps are blue\n' });
+    const out = run(w, '', '--find', 'branches', 'permission', 'lamps');
+    expect(out).toContain('The closest, best first');
+    expect(out).toContain('the old branches went');
+    expect(out).toContain('permission was asked first');
+  });
+
+  it('does not let one long entry hide a closer one', () => {
+    const w = world();
+    put(w, 5, { record: `# p\n\n- permissions ${'filler '.repeat(200)} delete ${'filler '.repeat(200)} branch\n\n- all four branches are deleted\n\n- a branch\n\n- another branch\n\n- deleted one\n\n- deleted two\n` });
+    expect(run(w, '', '--find', 'deleting', 'branches', 'permission')).toContain('all four branches are deleted');
+  });
+
+  it('finds another form of a word when the word itself is nowhere', () => {
+    const w = world();
+    put(w, 5, { record: '# p\n\n- we deleted it and dropped the lantern\n\n- the bus\n' });
+    for (const word of ['deleting', 'dropping', 'lanterns']) expect(run(w, '', '--find', word)).toContain('we deleted it');
+    expect(run(w, '', '--find', 'deleted')).toMatch(/^\[/);
+  });
+
   it('shows the part of a long message that holds the words, and what was said before the list of helpers', () => {
     const w = world();
     put(w, 5, { record: `# p\n\n- Subagent "Final exam room": finished\n\n- exam plans ${'filler '.repeat(200)}the exam score was 95 ${'filler '.repeat(200)}\n` });

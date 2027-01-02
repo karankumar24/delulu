@@ -42,7 +42,7 @@ Sessions end. The context fills up, you hit a limit, or it's late. The next one 
 
 **`/delulu:handoff`** when you're done. If something is still running in the background, it waits for that first. Then it saves the session.
 
-**`/delulu:resume`** in the next session. It loads the latest save, tells you what changed since, and carries on. Add a name to load that one, from any folder: `/delulu:resume rate limiter`.
+**`/delulu:resume`** in the next session, or in the same window after `/clear`. It loads the latest save, tells you what changed since, and carries on. Add a name to load that one, from any folder: `/delulu:resume rate limiter`.
 
 Kept talking after a handoff? Run `/delulu:handoff` again and it updates the one you made, under the same name.
 

@@ -1089,6 +1089,63 @@ var FIND_CHARS = 4e3;
 var HIT_CHARS = 400;
 var ROWS = 12;
 
+// src/cli/find.ts
+var CLOSEST = 5;
+function bestPart(low, worth) {
+  let best = { at: 0, score: 0 };
+  for (const x of worth.keys()) {
+    for (let k = low.indexOf(x), tries = 0; k !== -1 && tries < 50; k = low.indexOf(x, k + x.length), tries++) {
+      const at = low.length > HIT_CHARS ? Math.max(0, Math.round(k - HIT_CHARS / 3)) : 0;
+      const part = low.slice(at, at + HIT_CHARS);
+      const score = [...worth].reduce((sum, [w, v]) => sum + (part.includes(w) ? v : 0), 0);
+      if (score > best.score) best = { at, score };
+    }
+  }
+  return best;
+}
+function stem(word) {
+  const cut = word.replace(/(?:ings?|ed|es|s|ions?)$/, "");
+  return cut === word || cut.length < 4 ? word : cut.replace(/([^aeiouls])\1$/, "$1");
+}
+function find(said, sources) {
+  const words = [...new Set(said.toLowerCase().split(/\s+/).filter(Boolean))];
+  if (!words.length) return "delulu find: give the words to look for.";
+  const seen = /* @__PURE__ */ new Set();
+  const entries = sources.flatMap((s) => s.text.split(/\n+(?=- |#)/).filter((text) => !seen.has(text) && seen.add(text)).map((text) => ({ from: s.label, text, low: text.toLowerCase() })));
+  const asked = words.join(" ").slice(0, 200);
+  let worth = new Map(words.map((x) => [x, 1]));
+  let hits = entries.filter((e) => words.every((x) => e.low.includes(x)));
+  let head = "";
+  if (!hits.length) {
+    const bare = [...new Set(words.map((x) => stem(x.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""))).filter(Boolean))].slice(0, 40);
+    worth = new Map(bare.map((x) => [x, entries.filter((e) => e.low.includes(x)).length]).filter(([, n]) => n).map(([x, n]) => [x, Math.log(1 + entries.length / n)]));
+    const total = (low) => [...worth].reduce((sum, [x, v]) => sum + (low.includes(x) ? v : 0), 0);
+    const least = [...worth.values()].reduce((sum, v) => sum + v, 0) / 2;
+    const helper = (e) => Number(/^- (?:Subagent|Workflow|Background command) "/.test(e.text));
+    const telling = [...worth.keys()].filter((x) => entries.filter((e) => e.low.includes(x)).length <= entries.length / 3);
+    hits = entries.filter((e) => total(e.low) > 0).map((e) => ({ ...e, score: bestPart(e.low, worth).score })).sort((a, b) => helper(a) - helper(b) || b.score - a.score).filter((e, k) => total(e.low) >= least || k < CLOSEST && telling.some((x) => e.low.includes(x)));
+    if (hits.length) head = `Nothing saved holds all of: ${asked}. The closest, best first:
+
+`;
+  }
+  const out = [];
+  let chars = head.length;
+  let more = 0;
+  for (const { from, text, low } of hits) {
+    const { at } = bestPart(low, worth);
+    const hit = `[${from}] ${text.length > HIT_CHARS ? `${at ? "\u2026" : ""}${text.slice(at, at + HIT_CHARS)}\u2026` : text}`;
+    if (chars + hit.length + 2 > FIND_CHARS - 60) {
+      more++;
+      continue;
+    }
+    chars += hit.length + 2;
+    out.push(hit);
+  }
+  return out.length ? `${head}${out.join("\n\n")}${more ? `
+
+(${more} more: use ${head ? "other" : "more"} words)` : ""}` : `delulu find: nothing saved for this project holds any of: ${asked}. Try other words.`;
+}
+
 // src/cli/name.ts
 function nameWords(raw) {
   return raw.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
@@ -1599,12 +1656,12 @@ function main() {
   const saves = projectSaves(root);
   if (mode === "find" && session) {
     const log = transcriptOf(session, root);
-    return log ? find(said, [{ label: "unsaved session", text: renderRecord({ ...sessionInput(log, root, here, saves), savedAt: new Date(lastActive(log)), rebuilt: true }) }]) : say(NO_TRANSCRIPT);
+    return say(log ? find(said, [{ label: "unsaved session", text: renderRecord({ ...sessionInput(log, root, here, saves), savedAt: new Date(lastActive(log)), rebuilt: true }) }]) : NO_TRANSCRIPT);
   }
-  if (mode === "find") return find(said, (everywhere ? allSaves() : saves).flatMap((h) => {
+  if (mode === "find") return say(find(said, (everywhere ? allSaves() : saves).flatMap((h) => {
     const from = h.name ? `${h.name}, ${savedWhen(h.created, now).day}` : label(h, now);
     return [...["handoff.md", "messages.md"].map((f) => ({ label: from, file: join7(h.dir, f) })), ...earlierIn(h.dir).map((file) => ({ label: `${from}, an earlier version`, file }))].filter((s) => existsSync4(s.file)).map((s) => ({ label: s.label, text: readFileSync5(s.file, "utf8") }));
-  }));
+  })));
   if (mode === "recover") return recover(said, root, here, saves);
   const q = nameWords(said);
   const away = q && !saves.some((h) => h.name === q) ? allSaves().filter((h) => h.name === q) : [];
@@ -1790,55 +1847,6 @@ function keptGoing(text, savedAt) {
   }
   if (!after.length) return "";
   return `Heads up: the saved session kept going after it was saved: ${after.length} more message${after.length === 1 ? "" : "s"} from the user, from line ${after[0]} of its transcript. That work is not in this handoff.`;
-}
-function bestPart(low, worth) {
-  let best = { at: 0, score: 0 };
-  for (const x of worth.keys()) {
-    for (let k = low.indexOf(x), tries = 0; k !== -1 && tries < 50; k = low.indexOf(x, k + x.length), tries++) {
-      const at = low.length > HIT_CHARS ? Math.max(0, Math.round(k - HIT_CHARS / 3)) : 0;
-      const part = low.slice(at, at + HIT_CHARS);
-      const score = [...worth].reduce((sum, [w, v]) => sum + (part.includes(w) ? v : 0), 0);
-      if (score > best.score) best = { at, score };
-    }
-  }
-  return best;
-}
-function find(said, sources) {
-  const words = [...new Set(said.toLowerCase().split(/\s+/).filter(Boolean))];
-  if (!words.length) return say("delulu find: give the words to look for.");
-  const seen = /* @__PURE__ */ new Set();
-  const entries = sources.flatMap((s) => s.text.split(/\n+(?=- |#)/).filter((text) => !seen.has(text) && seen.add(text)).map((text) => ({ from: s.label, text, low: text.toLowerCase() })));
-  const asked = words.join(" ").slice(0, 200);
-  let worth = new Map(words.map((x) => [x, 1]));
-  let hits = entries.filter((e) => words.every((x) => e.low.includes(x)));
-  let head = "";
-  if (!hits.length) {
-    const bare = [...new Set(words.map((x) => x.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")).filter(Boolean))].slice(0, 40);
-    worth = new Map(bare.map((x) => [x, entries.filter((e) => e.low.includes(x)).length]).filter(([, n]) => n).map(([x, n]) => [x, Math.log(1 + entries.length / n)]));
-    const total = (low) => [...worth].reduce((sum, [x, v]) => sum + (low.includes(x) ? v : 0), 0);
-    const least = [...worth.values()].reduce((sum, v) => sum + v, 0) / 2;
-    const helper = (e) => Number(/^- (?:Subagent|Workflow|Background command) "/.test(e.text));
-    hits = entries.filter((e) => worth.size && total(e.low) >= least).map((e) => ({ ...e, score: bestPart(e.low, worth).score })).sort((a, b) => helper(a) - helper(b) || b.score - a.score);
-    if (hits.length) head = `Nothing saved holds all of: ${asked}. The closest, best first:
-
-`;
-  }
-  const out = [];
-  let chars = head.length;
-  let more = 0;
-  for (const { from, text, low } of hits) {
-    const { at } = bestPart(low, worth);
-    const hit = `[${from}] ${text.length > HIT_CHARS ? `${at ? "\u2026" : ""}${text.slice(at, at + HIT_CHARS)}\u2026` : text}`;
-    if (chars + hit.length + 2 > FIND_CHARS - 60) {
-      more++;
-      continue;
-    }
-    chars += hit.length + 2;
-    out.push(hit);
-  }
-  say(out.length ? `${head}${out.join("\n\n")}${more ? `
-
-(${more} more: use ${head ? "other" : "more"} words)` : ""}` : `delulu find: nothing saved for this project holds any of: ${asked}. Try other words.`);
 }
 var NO_TRANSCRIPT = "delulu resume: no session of this project has that transcript. Give the path from the heads-up.";
 var transcriptOf = (said, root) => {
